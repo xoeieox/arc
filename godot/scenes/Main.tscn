@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3 uid="uid://arc-main"]
+[gd_scene load_steps=7 format=3 uid="uid://cbmarcmain01"]
 
 [ext_resource type="Script" path="res://scripts/Bowl.gd" id="1_bowl"]
 [ext_resource type="Script" path="res://scripts/Top.gd" id="2_top"]
