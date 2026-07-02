@@ -52,6 +52,7 @@ PagodaCalm = light grounded smooth defender. THE FIST = heavy spiky high-stamina
 Archetype separation is clean. These numbers are the ground truth for sim parameter tuning.
 
 Test tops on BRIX: `/home/jellyfish/battling-tops-stl/`
+
 - `PagodaCalm/` — 4-part combo folder
 - `THE FIST/` — 4-part combo folder (Bit/ subfolder has MetalFlat bit)
 - `analyze.py` — the precompute tool (trimesh + numpy)
@@ -77,6 +78,7 @@ true physics integration.
 State: `(x, y, spin, lean_angle, lean_az, wobble_phase)`
 
 Rules:
+
 - `dspin/dt = -k_drag * spin^2` (quadratic drag; spin in rad/s)
 - Drift velocity: `v += k_prec * lean_angle * spin * perp(lean_az) * dt`
 - Bowl wall restoring force when `r > R_bowl`
@@ -84,6 +86,7 @@ Rules:
 - Topple when `spin < spin_topple`
 
 Tunable parameters (the search space for the agentic loop):
+
 - `k_drag` — spin decay coefficient (range: 1e-6 to 1e-3)
 - `k_prec` — lean-to-velocity scaling / precession sensitivity (range: 1e-4 to 0.1)
 - `k_wobble` — wobble growth rate (range: 0.05 to 2.0 radians)
@@ -123,9 +126,3 @@ README.md
 ```
 
 ---
-
-## lapis-pm conventions
-
-- All code reaches main via worker -> PR -> /pm-pr-review
-- PM (this session) does NOT edit code directly
-- Bind targets in `erah/arc` (Forgejo org/repo)

@@ -93,8 +93,13 @@ func _process(delta: float) -> void:
 	var t: float = s.get("t", 0.0)
 
 	# Godot Y is up; X and Z are horizontal. Bowl is in XZ plane.
-	# Lean tilts the top slightly upward (visual wobble)
-	position = Vector3(x, lean * 10.0, y_pos)
+	# Bowl surface height at radius r is r^2/160 (must match Bowl.gd's paraboloid) -
+	# without following it the top sinks below the sloped wall as orbit_r grows and
+	# gets hidden behind the bowl mesh instead of climbing it.
+	var r := sqrt(x * x + y_pos * y_pos)
+	var bowl_height := (r * r) / 160.0
+	# Lean tilts the top slightly upward (visual wobble), on top of the bowl height
+	position = Vector3(x, bowl_height + lean * 10.0, y_pos)
 
 	var spin_rpm := spin * 60.0 / TAU
 	if hud:

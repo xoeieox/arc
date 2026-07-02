@@ -30,6 +30,7 @@ def simulate(props, params, out_path="trajectory.json"):
     SPIN_0_RPM = params.SPIN_0_RPM
     K_DRAG = params.K_DRAG
     K_PREC = params.K_PREC
+    K_PREC_ANG = params.K_PREC_ANG
     K_WOBBLE = params.K_WOBBLE
     SPIN_TOPPLE_RPM = params.SPIN_TOPPLE_RPM
     LEAN_TOPPLE_RAD = getattr(params, "LEAN_TOPPLE_RAD", 1.2)
@@ -89,7 +90,11 @@ def simulate(props, params, out_path="trajectory.json"):
 
         # 2. Orbit angular velocity: physical gyroscope precession ∝ lean/(I_spin*spin)
         #    High I_spin or high spin → slower precession → tighter orbit (correct physics)
-        orbit_omega = K_PREC * lean_angle / (i_spin_factor * max(spin, 1.0))
+        #    K_PREC_ANG is a separate scale from K_PREC (radius growth below) because
+        #    spin is expressed in rad/s (100s) while lean is a small radian value —
+        #    reusing K_PREC here produced angular velocities too small to ever sweep
+        #    a visible arc within the top's lifetime.
+        orbit_omega = K_PREC_ANG * lean_angle / (i_spin_factor * max(spin, 1.0))
         orbit_angle += orbit_omega * DT
 
         # 3. Orbit radius dynamics
@@ -114,6 +119,7 @@ def simulate(props, params, out_path="trajectory.json"):
         "SPIN_0_RPM": SPIN_0_RPM,
         "K_DRAG": K_DRAG,
         "K_PREC": K_PREC,
+        "K_PREC_ANG": K_PREC_ANG,
         "K_WOBBLE": K_WOBBLE,
         "SPIN_TOPPLE_RPM": SPIN_TOPPLE_RPM,
         "R_BOWL_MM": R_BOWL_MM,

@@ -12,10 +12,15 @@ K_DRAG = 7.0736e-05           # DERIVED - change via calibrate.py, not by hand
 
 # Phenomenological (tune against score.py failures):
 # Orbit model: polar (orbit_r, orbit_angle).
-#   orbit_omega = K_PREC * lean / (I_spin_factor * spin)  [rad/s - physical precession]
+#   orbit_omega = K_PREC_ANG * lean / (I_spin_factor * spin)  [rad/s - angular sweep rate]
 #   dr/dt = K_PREC * lean / I_spin_factor - K_ORBIT_DAMP * orbit_r
 #   r_equilibrium = K_PREC * lean / (I_spin_factor * K_ORBIT_DAMP)
-K_PREC = 1.0          # precession + orbit expansion scale (explore: 0.5 to 5.0)
+K_PREC = 1.0          # orbit radius expansion scale (explore: 0.5 to 5.0)
+# K_PREC_ANG is decoupled from K_PREC: spin is in rad/s (100s) and lean is a small
+# radian value, so orbit_omega needs a much larger scale than K_PREC to produce a
+# visible number of orbit revolutions over the top's lifetime. Calibrated against
+# PagodaCalm's lean/spin curve for ~5 revolutions over its ~200s alive_duration.
+K_PREC_ANG = 48.0     # angular precession rate scale (explore: 20 to 80)
 K_ORBIT_DAMP = 0.005     # orbit radius damping rate (s^-1, explore: 0.003 to 0.02)
 K_WOBBLE = 0.9          # wobble growth amplitude (rad, explore: 0.5 to 1.5)
 SPIN_TOPPLE_RPM = 100.0  # backup death threshold (RPM); primary = lean angle

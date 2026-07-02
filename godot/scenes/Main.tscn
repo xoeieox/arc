@@ -3,11 +3,12 @@
 [ext_resource type="Script" path="res://scripts/Bowl.gd" id="1_bowl"]
 [ext_resource type="Script" path="res://scripts/Top.gd" id="2_top"]
 [ext_resource type="Script" path="res://scripts/HUD.gd" id="3_hud"]
+[ext_resource type="Script" path="res://scripts/Camera.gd" id="4_camera"]
 
 [node name="Main" type="Node3D"]
 
 [node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.832050, 0.554700, 0, -0.554700, 0.832050, 0, 120, 80)
+script = ExtResource("4_camera")
 fov = 50.0
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
