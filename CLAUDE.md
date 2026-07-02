@@ -63,7 +63,9 @@ first (`numpy`, `trimesh`, `matplotlib`).
 
 1. **Unit 1 - Feel Gate** — ONE top in a bowl; spin/orbit/decay/topple. Headless score + Godot
    shell. If one top isn't alive, two won't be. This is the ONLY real unknown. (CURRENT)
-2. Unit 2 - Two tops + r(theta) collision (knockback + spin-steal)
+2. Unit 2 - Two tops + r(theta) collision (knockback + spin-steal). Gate:
+   `docs/unit-2-acceptance-criteria.md` (mirrors Unit 1's score.py pattern — read this
+   before implementing, it's the stopping condition).
 3. Unit 3 - Win conditions + load->battle->result loop
 4. Unit 4 - Read-only derived-stats panel (every number read from geometry)
 

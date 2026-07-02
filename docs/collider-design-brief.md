@@ -70,13 +70,11 @@ touches raw geometry itself:
 - `bit_tip` — contact-point shape at the bottom (e.g. flat vs. pointed); affects
   friction/precession behavior.
 
-**Known gap:** the mesh-analysis step that turns raw STL geometry into this props record
-(mass integration, moment-of-inertia calculation, `r_env` sampling, material-density
-lookup, bit-tip classification) is **not included in this repository** — the current code
-only wraps a call to that logic living elsewhere. Before this goes to a third party, that
-analysis step needs to either be handed over as source or reimplemented from the
-description above (it's a straightforward mesh-integration task with `trimesh`/`numpy` or
-equivalent — nothing exotic).
+The mesh-analysis step that turns raw STL geometry into this props record (mass
+integration, moment-of-inertia calculation, `r_env` sampling, material-density lookup,
+bit-tip classification) **is included in this repository**: `sim/analyze.py`. `sim/
+precompute.py` wraps it to produce `props.json` for the simulator — see CLAUDE.md's
+"Tier-0 reference numbers" section for how to run it against a combo folder.
 
 **Reference calibration data.** Two reference tops, chosen to be physically opposite, were
 used to validate the model below. Treat these as ground-truth calibration targets, not
@@ -90,6 +88,14 @@ authored balance numbers — they came from measuring real physical designs:
 | contact lobes | 8 | 18 |
 | COM height ratio | 0.242 | 0.285 |
 | bit tip | flat | flat |
+
+**Fixture gap:** only Reference A's full geometry-derived props (including the 360-sample
+`r_env` contour) are checked in, at `props.json`. Reference B is only known from the
+summary stats in the table above — its full `r_env` contour is not in this repository, and
+this repo has no raw STL to regenerate it from (raw combo folders are not vendored here).
+Unit 2's collision model is contour-driven (§6), so a second full fixture with real `r_env`
+data is needed before collision work can be validated against more than one top shape —
+see `docs/unit-2-acceptance-criteria.md`.
 
 ---
 
