@@ -8,9 +8,7 @@ import os
 import json
 import argparse
 
-# Bring in analyze_folder from the battling-tops-stl workspace
-_ANALYZE_DIR = "/home/jellyfish/battling-tops-stl"
-sys.path.insert(0, _ANALYZE_DIR)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import analyze_folder
 
 

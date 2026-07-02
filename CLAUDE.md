@@ -35,7 +35,7 @@ ever needed. No `ANTHROPIC_API_KEY` in scripts.
 
 ## Tier-0 reference numbers (do not author these — read from geometry)
 
-Established 2026-06-30 via combo analysis (`/home/jellyfish/battling-tops-stl/analyze.py`):
+Established 2026-06-30 via combo analysis (`sim/analyze.py`, the properties analyzer):
 
 ```
                     PagodaCalm    THE FIST
@@ -51,12 +51,11 @@ Established 2026-06-30 via combo analysis (`/home/jellyfish/battling-tops-stl/an
 PagodaCalm = light grounded smooth defender. THE FIST = heavy spiky high-stamina attacker.
 Archetype separation is clean. These numbers are the ground truth for sim parameter tuning.
 
-Test tops on BRIX: `/home/jellyfish/battling-tops-stl/`
-
-- `PagodaCalm/` — 4-part combo folder
-- `THE FIST/` — 4-part combo folder (Bit/ subfolder has MetalFlat bit)
-- `analyze.py` — the precompute tool (trimesh + numpy)
-- `.venv/` — virtualenv with trimesh, numpy, matplotlib
+`sim/analyze.py` is the properties analyzer: point it at one or more combo folders
+(each a directory of STL parts) and it derives mass, I_spin, COM height ratio, and the
+r(theta) contact envelope directly from geometry — no authored stats. `sim/precompute.py`
+wraps it to produce `props.json` for the simulator. Install deps from `requirements.txt`
+first (`numpy`, `trimesh`, `matplotlib`).
 
 ---
 
@@ -110,7 +109,8 @@ Scored by `sim/score.py` from `trajectory.json`. All five must pass.
 
 ```
 sim/
-  precompute.py    # STL folder -> props.json
+  analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta) (properties analyzer)
+  precompute.py    # STL folder -> props.json (wraps analyze.py)
   simulate.py      # props.json -> trajectory.json
   score.py         # trajectory.json -> pass/fail on 5 criteria
   params.py        # tunable constants (k_drag, k_prec, k_wobble, spin_topple)
@@ -121,6 +121,7 @@ godot/
   Top.gd           # reads trajectory.json, animates sphere
   Bowl.gd          # decorative bowl mesh
   HUD.gd           # spin rate label
+requirements.txt
 CLAUDE.md
 README.md
 ```
