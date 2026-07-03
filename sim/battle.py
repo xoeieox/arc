@@ -51,6 +51,18 @@ class Body:
         # Normalized so Reference A (PagodaCalm) keeps exactly K_DRAG.
         self.k_drag_scale = (self.mass / self.I_spin) / (MASS_REF_G / I_SPIN_REF)
 
+        # Bit-tip contact geometry (geometry-derived in analyze.py; documented
+        # defaults when the combo has no measurable bit mesh — defaults, not
+        # zero, so an unknown bit still drives instead of sitting still)
+        self.tip_r_flat = float(props.get("tip_r_flat_mm")
+                                or _param(params, "TIP_R_FLAT_DEFAULT_MM", 1.5))
+        self.tip_r_curv = float(props.get("tip_r_curv_mm")
+                                or _param(params, "TIP_R_CURV_DEFAULT_MM", 25.0))
+        self.mu_tip = float(props.get("mu_tip")
+                            or _param(params, "MU_TIP_DEFAULT", 0.135))
+        self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
+        self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
+
         r_env = r_env_override if r_env_override is not None else props.get("r_env")
         if not r_env:
             raise ValueError(f"body {body_id}: props has no r_env contour")
@@ -241,7 +253,16 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     params.DT_SUB = dt_sub
 
     T_MAX = t_max if t_max is not None else params.T_MAX
-    K_DRAG = params.K_DRAG
+    # Decay split (battle.py only): the Coulomb tip term carries most of the
+    # spin decay; K_DRAG_RESID is the residual quadratic (aero) remainder.
+    # simulate.py keeps the original single K_DRAG law (frozen Unit-1 gate).
+    K_DRAG_RESID = _param(params, "K_DRAG_RESID", params.K_DRAG)
+    K_TIP_TORQUE = _param(params, "K_TIP_TORQUE", 0.6)
+    K_TIP_DRIVE = _param(params, "K_TIP_DRIVE", 4.0)
+    K_TIP_DAMP = _param(params, "K_TIP_DAMP", 1.0)
+    TIP_BIAS = _param(params, "TIP_DRIVE_BIAS_RAD", 0.25)
+    G = _param(params, "G_MM_S2", 9806.65)
+    LEAN_0 = params.LEAN_0_RAD
     K_IMP_DAMP = _param(params, "K_IMP_DAMP", 1.5)
     K_WALL = _param(params, "K_WALL", 400.0)
     R_BOWL = params.R_BOWL_MM
@@ -255,6 +276,13 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     events = []
     contact_budget = {}
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
+    drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
+
+    def a_tip_of(b):
+        """Effective contact lever [mm]: a flat rides its rim at any lean; a
+        curved tip's contact walks out as r_curv*sin(lean); a needle stays
+        near-axis. LEAN_0 keeps a resting top on a small physical patch."""
+        return min(b.tip_r_flat, b.tip_r_curv * math.sin(b.lean + LEAN_0))
 
     t = t_start
     n_steps = int(round((T_MAX - t_start) / DT))
@@ -270,7 +298,9 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 "t": round(t, 4),
                 "body_id": b.id,
                 "x": round(b.x, 4), "y": round(b.y, 4),
-                "vx": round(vfx + b.vx_imp, 4), "vy": round(vfy + b.vy_imp, 4),
+                "vx": round(vfx + b.vx_imp + b.vx_drv, 4),
+                "vy": round(vfy + b.vy_imp + b.vy_drv, 4),
+                "vdx": round(b.vx_drv, 4), "vdy": round(b.vy_drv, 4),
                 "spin": round(b.spin, 4),
                 "rot": round(b.rot % (2.0 * math.pi), 5),
                 "lean": round(b.lean, 6),
@@ -283,13 +313,48 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         for _ in range(n_sub):
             live = [b for b in active if b.alive]
             for b in live:
-                # 1. spin decay (signed, same quadratic law; per-body m/I scale)
-                b.spin -= K_DRAG * b.k_drag_scale * b.spin * abs(b.spin) * dt_sub
+                # 1. spin decay: residual quadratic (aero, per-body m/I scale)
+                #    + Coulomb tip friction tau/I (the drain side of the tip
+                #    drive; unthrottled — a real tip always slips at the spin
+                #    term). a_tip uses last substep's lean (deterministic,
+                #    one-substep lag). Drain never flips the spin sign.
+                alpha_tip = K_TIP_TORQUE * b.mu_tip * b.mass * G * a_tip_of(b) / b.I_spin
+                dsp = (K_DRAG_RESID * b.k_drag_scale * b.spin * abs(b.spin)
+                       + math.copysign(alpha_tip, b.spin)) * dt_sub
+                b.spin = 0.0 if abs(dsp) >= abs(b.spin) else b.spin - dsp
 
-                # 2. velocity field + impulse velocity -> position
+                # 2. velocity field (updates lean/lean_az for this substep)
                 vfx, vfy = _field_velocity(b, t, params)
-                b.x += (vfx + b.vx_imp) * dt_sub
-                b.y += (vfy + b.vy_imp) * dt_sub
+
+                # 2b. bit-tip drive: friction at the contact point (offset
+                #     a_tip from the axis) opposes tip slip omega x r — it
+                #     accelerates the top along s*(sin psi, -cos psi) with a
+                #     small outward bias, fading to zero at the rolling
+                #     ceiling |v_drv| = |spin|*a_tip (pure rolling: no slip,
+                #     no force). This is what keeps a healthy top travelling
+                #     for its whole life instead of parking after launch.
+                a_tip = a_tip_of(b)
+                a_cmd = K_TIP_DRIVE * (b.mu_tip * b.mass * G * a_tip / b.I_spin) * a_tip
+                s = 1.0 if b.spin >= 0 else -1.0
+                psi = b.lean_az
+                edx, edy = s * math.sin(psi), -s * math.cos(psi)
+                cb, sbi = math.cos(TIP_BIAS), math.sin(TIP_BIAS)
+                ex = cb * edx + sbi * math.cos(psi)
+                ey = cb * edy + sbi * math.sin(psi)
+                v_roll = abs(b.spin) * a_tip
+                v_d = b.vx_drv * ex + b.vy_drv * ey
+                a_eff = a_cmd * min(max(1.0 - v_d / max(v_roll, 1e-9), 0.0), 1.0)
+                b.vx_drv = (b.vx_drv + a_eff * ex * dt_sub) * drv_decay
+                b.vy_drv = (b.vy_drv + a_eff * ey * dt_sub) * drv_decay
+                v_mag = math.hypot(b.vx_drv, b.vy_drv)
+                if v_mag > v_roll:  # hard ceiling (exactly gateable)
+                    scale = v_roll / v_mag
+                    b.vx_drv *= scale
+                    b.vy_drv *= scale
+
+                # 2c. all three channels -> position
+                b.x += (vfx + b.vx_imp + b.vx_drv) * dt_sub
+                b.y += (vfy + b.vy_imp + b.vy_drv) * dt_sub
 
                 # 3. impulse velocity decays (floor friction)
                 b.vx_imp *= imp_decay
@@ -342,7 +407,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 "I_spin": b.I_spin,
                 "com_height_ratio": b.com_hr,
                 "spin_0": b.spin_0,
-                "k_drag_eff": K_DRAG * b.k_drag_scale,
+                "k_drag_eff": K_DRAG_RESID * b.k_drag_scale,
+                # Coulomb drain per mm of contact lever [rad/s^2 per mm]:
+                # scorers rebuild the decay baseline as
+                #   k_drag_eff*w^2 + alpha_tip_coeff*a_tip(lean)
+                "alpha_tip_coeff": K_TIP_TORQUE * b.mu_tip * b.mass * G / b.I_spin,
+                "tip_r_flat_mm": b.tip_r_flat,
+                "tip_r_curv_mm": b.tip_r_curv,
+                "mu_tip": b.mu_tip,
                 "t_birth": b.t_birth,
                 "death_t": b.death_t,
                 "death_cause": b.death_cause,

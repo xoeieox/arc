@@ -31,6 +31,25 @@ K_WOBBLE = 0.9          # wobble growth amplitude (rad, explore: 0.5 to 1.5)
 SPIN_TOPPLE_RPM = 100.0  # backup death threshold (RPM); primary = lean angle
 LEAN_TOPPLE_RAD = 0.65  # primary topple trigger: wobble_amp exceeds this angle (rad)
 
+# Bit-tip contact drive (battle.py only; simulate.py keeps the pure K_DRAG law
+# for the frozen Unit-1 gate). Physics: the leaned top contacts the bowl at a
+# point offset a_tip from the spin axis; Coulomb friction there is a torque
+# tau_tip = mu*m*g*a_tip that drains spin AND propels the contact point —
+# the drive side is throttled by the rolling ceiling |v_drv| <= |spin|*a_tip.
+# mu/tip radii come from props (geometry-derived in analyze.py); the defaults
+# below apply only when a combo has no measurable bit mesh (e.g. props_ref_b).
+G_MM_S2 = 9806.65            # gravity in mm/s^2 (calibration sheets' g)
+TIP_R_FLAT_DEFAULT_MM = 1.5  # default contact-patch radius (no measurable bit)
+TIP_R_CURV_DEFAULT_MM = 25.0 # default tip curvature radius (flat-ish)
+MU_TIP_DEFAULT = 0.135       # default tip friction (calibration mid tier)
+K_TIP_TORQUE = 0.6           # drain gain (explore 0.3-1.0): t_half stays 10-90s
+K_DRAG_RESID = 1.5e-5        # residual quadratic drag in battle.py (was K_DRAG;
+                             # the Coulomb term now carries most of the decay)
+K_TIP_DRIVE = 4.0            # drive gain (explore 2-8): capped by collision
+                             # gate crit-4 contour margin staying >15%
+K_TIP_DAMP = 1.0             # rolling-resistance damping on v_drv (1/s)
+TIP_DRIVE_BIAS_RAD = 0.25    # small outward bias -> ranging wander, not circles
+
 # Bowl geometry
 R_BOWL_MM = 80.0
 K_WALL = 100.0             # wall restoring accel (mm/s^2 per mm overshoot);

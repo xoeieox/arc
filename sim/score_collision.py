@@ -137,17 +137,34 @@ def crit2_spin_steal(traj, inertias, k_drag_by_body):
     fast = max(ids, key=lambda i: s_b[i])
     slow = min(ids, key=lambda i: s_b[i])
 
-    # drag-only baseline over the window (quadratic drag: 1/s = 1/s0 + k*dt)
-    dt = after[slow]["t"] - before[slow]["t"]
+    # decay-only baseline over the window, integrated numerically over the
+    # body's emitted steps: residual quadratic drag + the Coulomb bit-tip
+    # drain (lean-dependent lever), matching battle.py's combined law. For
+    # trajectories without tip metadata the alpha term is zero and this
+    # reduces to the original quadratic baseline.
+    lean_0 = (traj.get("params") or {}).get("LEAN_0_RAD", 0.05)
+    bodies_meta = traj.get("bodies") or {}
 
-    def drag_only(bid, s0, dt):
+    def decay_only(bid, s0, t0, t1):
         k = k_drag_by_body[bid] if isinstance(k_drag_by_body, dict) else k_drag_by_body
-        return s0 / (1.0 + k * s0 * dt) if s0 > 0 else 0.0
+        meta = bodies_meta.get(bid, {})
+        alpha = meta.get("alpha_tip_coeff", 0.0)
+        r_flat = meta.get("tip_r_flat_mm", 0.0)
+        r_curv = meta.get("tip_r_curv_mm", 0.0)
+        window = [s for s in bb[bid] if t0 - 1e-9 <= s["t"] <= t1 + 1e-9]
+        w = s0
+        for i in range(1, len(window)):
+            dt_i = window[i]["t"] - window[i - 1]["t"]
+            lean = window[i - 1].get("lean", 0.0)
+            a_tip = min(r_flat, r_curv * math.sin(lean + lean_0)) if alpha > 0 else 0.0
+            w = max(0.0, w - (k * w * w + alpha * a_tip) * dt_i)
+        return w
 
+    baseline_slow = decay_only(slow, s_b[slow], before[slow]["t"], after[slow]["t"])
     tol = 1e-6
-    slow_ok = s_a[slow] >= drag_only(slow, s_b[slow], dt) - tol  # gained (or kept) spin
-    fast_ok = s_a[fast] <= s_b[fast] + tol                       # never speeds up
-    dL_recv = inertias[slow] * max(0.0, s_a[slow] - drag_only(slow, s_b[slow], dt))
+    slow_ok = s_a[slow] >= baseline_slow - tol   # gained (or kept) spin
+    fast_ok = s_a[fast] <= s_b[fast] + tol       # never speeds up
+    dL_recv = inertias[slow] * max(0.0, s_a[slow] - baseline_slow)
     L_donor = inertias[fast] * s_b[fast]
     bound_ok = dL_recv <= L_donor + tol
     return {"pass": slow_ok and fast_ok and bound_ok,

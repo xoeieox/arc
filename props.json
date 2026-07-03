@@ -366,5 +366,8 @@
     21.4854
   ],
   "bit_tip": "flat",
-  "n_parts": 4
+  "n_parts": 4,
+  "tip_r_flat_mm": 4.3432,
+  "tip_r_curv_mm": 8.5632,
+  "mu_tip": 0.135
 }

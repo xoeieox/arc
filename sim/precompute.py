@@ -243,6 +243,13 @@ def precompute(folder, out_path="props.json"):
         "bit_tip": result["bit_tip"],
         "n_parts": result["n_parts"],
     }
+    # tip contact geometry (optional: absent when no measurable bit mesh; the
+    # sim falls back to TIP_*_DEFAULT constants in params.py)
+    if result.get("tip_r_flat_mm") is not None:
+        props["tip_r_flat_mm"] = round(result["tip_r_flat_mm"], 4)
+        props["tip_r_curv_mm"] = round(result["tip_r_curv_mm"], 4)
+    if result.get("mu_tip") is not None:
+        props["mu_tip"] = result["mu_tip"]
     if result.get("warnings"):
         props["warnings"] = result["warnings"]
         for w in result["warnings"]:

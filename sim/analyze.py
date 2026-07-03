@@ -39,6 +39,17 @@ BIT_TIP_MAP = {
     "rf": "rubber", "rubberflat": "rubber", "rubber": "rubber",
 }
 
+# Tip friction by class — derived from the local calibration corpus' 4-tier
+# bit-Mu legend (n=36 cataloged bits), a checked-in derived number, not the
+# data itself. "unknown" gets the mid tier via the geometric fallback below.
+MU_TIP_MAP = {"point": 0.11, "ball": 0.11, "flat": 0.135, "rubber": 0.20}
+
+# Tip-geometry measurement bands (mm above the bit's lowest point).
+TIP_BAND_FLAT_MM = 0.35   # contact-patch band: flat cap radius
+TIP_BAND_CURV_MM = 2.0    # sagitta band: local curvature radius
+TIP_R_FLAT_CLAMP = (0.2, 4.5)
+TIP_R_CURV_CLAMP = (0.2, 60.0)
+
 
 def infer_material(filename):
     stem = os.path.splitext(filename)[0].lower()
@@ -140,6 +151,65 @@ def r_theta_envelope(meshes, com, axis):
     return r_env
 
 
+def tip_metrics(bit_meshes):
+    """Measure the bit tip's contact geometry from the bit mesh itself.
+
+    Convention (same as precompute's render stack): a bit is modeled tip-down —
+    tip (narrow, min z) -> ledge/flange -> insertion shaft. Measurements are
+    local to the bit mesh (bands above its own lowest point, radii about the
+    tip band's own XY center), so they hold in both shared-origin and
+    print-bed-native part frames — this is a per-part *measurement*, not
+    per-part alignment (which stays forbidden).
+
+    Returns (tip_r_flat_mm, tip_r_curv_mm, sharpness) or (None, None, None)
+    when no trustworthy measurement exists (no bit / sideways export).
+
+      tip_r_flat_mm — max radial extent of vertices within TIP_BAND_FLAT_MM of
+                      the lowest point: the contact-patch radius a flat rides on.
+      tip_r_curv_mm — curvature radius by sagitta fit over TIP_BAND_CURV_MM:
+                      r_curv = (r_h^2 + h^2) / (2h). Ball tips ~ ball radius,
+                      needles ~0.5-1.5, flat/flared tips large.
+      sharpness     — tip_r_flat / r(curv band); <0.3 reads as a sharp tip.
+    """
+    if not bit_meshes:
+        return None, None, None
+    # multiple bit parts: measure the tip-most one (lowest z attained)
+    mesh = min(bit_meshes, key=lambda m: float(m.vertices[:, 2].min()))
+
+    # sideways-export guard: the bit's own symmetry axis (odd-one-out principal
+    # moment) must be near +Z, else the z-band measurement would read garbage.
+    try:
+        w, V = np.linalg.eigh(mesh.moment_inertia)
+        axis = V[:, 2] if (w[2] - w[1]) >= (w[1] - w[0]) else V[:, 0]
+        axis = axis / max(np.linalg.norm(axis), 1e-12)
+        if abs(axis[2]) < 0.866:  # >30 degrees off +Z
+            return None, None, None
+    except Exception:
+        return None, None, None
+
+    v = mesh.vertices
+    z = v[:, 2] - v[:, 2].min()
+    low = v[z < max(3.0, TIP_BAND_CURV_MM)]
+    cx, cy = np.median(low[:, 0]), np.median(low[:, 1])
+    r = np.hypot(v[:, 0] - cx, v[:, 1] - cy)
+
+    def rmax_below(h):
+        sel = z <= h
+        return float(r[sel].max()) if sel.any() else 0.0
+
+    r_flat = rmax_below(TIP_BAND_FLAT_MM)
+    r_h = rmax_below(TIP_BAND_CURV_MM)
+    h = TIP_BAND_CURV_MM
+    r_curv = (r_h * r_h + h * h) / (2.0 * h)
+    sharpness = r_flat / max(r_h, 1e-9)
+
+    r_flat = float(np.clip(r_flat, *TIP_R_FLAT_CLAMP))
+    r_curv = float(np.clip(r_curv, *TIP_R_CURV_CLAMP))
+    if not (np.isfinite(r_flat) and np.isfinite(r_curv)):
+        return None, None, None
+    return r_flat, r_curv, float(sharpness)
+
+
 def analyze_folder(folder):
     part_specs = scan_folder(folder)
     if not part_specs:
@@ -202,6 +272,22 @@ def analyze_folder(folder):
                 f"(part radius {part_r:.1f}mm) — likely print-layout export, "
                 f"combo does not share a CAD origin")
 
+    # tip contact geometry (drives the bit-tip Coulomb drive in battle.py) —
+    # measured from the bit mesh, never authored. Missing/sideways bit -> None
+    # fields; the sim applies documented defaults so an unknown bit still moves.
+    bit_meshes = [m for _, _, _, m, is_b in loaded if is_b]
+    tip_r_flat, tip_r_curv, tip_sharpness = tip_metrics(bit_meshes)
+    mu_tip = None
+    if bit_tip in MU_TIP_MAP:
+        mu_tip = MU_TIP_MAP[bit_tip]
+    elif tip_sharpness is not None:
+        # keyword-less bit: classify by measured sharpness
+        mu_tip = MU_TIP_MAP["point"] if tip_sharpness < 0.3 else MU_TIP_MAP["flat"]
+    if bit_meshes and tip_r_flat is None:
+        warnings.append(
+            "bit mesh present but tip geometry unmeasurable (sideways export "
+            "or degenerate mesh) — sim will use default tip constants")
+
     # validation: derived numbers must be finite — garbage geometry must fail
     # loudly, never silently feed the sim
     for label, val in (("total_mass", total_mass), ("I_spin", I_spin),
@@ -228,6 +314,9 @@ def analyze_folder(folder):
         roundness=roundness,
         lobes=lobes,
         bit_tip=bit_tip,
+        tip_r_flat_mm=tip_r_flat,
+        tip_r_curv_mm=tip_r_curv,
+        mu_tip=mu_tip,
         n_parts=len(loaded),
         warnings=warnings,
     )
@@ -235,6 +324,11 @@ def analyze_folder(folder):
 
 def fmt(d):
     parts_str = "\n".join(f"    {f} [{mat}]" for f, mat in d["parts"])
+    if d.get("tip_r_flat_mm") is not None:
+        tip_geom = (f"  (r_flat={d['tip_r_flat_mm']:.2f}mm "
+                    f"r_curv={d['tip_r_curv_mm']:.1f}mm mu={d['mu_tip']:.3f})")
+    else:
+        tip_geom = "  (tip geometry: defaults)"
     coms_str = "\n".join(
         f"    {f}: z_offset={z:+.1f}mm" for f, z in d["part_com_z"]
     )
@@ -246,7 +340,7 @@ def fmt(d):
     return (
         f"\n=== {d['name']} ({d['n_parts']} parts) ===\n"
         f"  parts:\n{parts_str}\n"
-        f"  bit tip ................ {d['bit_tip']}\n"
+        f"  bit tip ................ {d['bit_tip']}{tip_geom}\n"
         f"  total mass ............. {d['total_mass']:.1f} g\n"
         f"  I_spin (stamina) ....... {d['I_spin']:.3e} g*mm^2   <- higher = spins longer / harder to push out\n"
         f"  I_tilt (anti-topple) ... {d['I_tilt']:.3e} g*mm^2\n"
