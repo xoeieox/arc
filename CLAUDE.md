@@ -102,18 +102,23 @@ first (`numpy`, `trimesh`, `matplotlib`).
 ## Build order (riskiest first)
 
 1. **Unit 1 - Feel Gate** — LANDED 2026-06-30 (PR #1 merged, 5/5 criteria PASS). ONE top in
-   a bowl; spin/orbit/decay/topple. Headless score + Godot shell.
-2. Unit 2 - Two tops + r(theta) collision (knockback + spin-steal). Gate:
-   `docs/unit-2-acceptance-criteria.md` (mirrors Unit 1's score.py pattern — read this
-   before implementing, it's the stopping condition).
-3. Unit 3 - Win conditions + load->battle->result loop. Gate:
-   `docs/unit-3-acceptance-criteria.md`.
-4. Unit 4 - Read-only derived-stats panel (every number read from geometry). Gate:
+   a bowl; spin/orbit/decay/topple. Headless score + Godot shell. Params re-tuned
+   2026-07-03 to hold for BOTH Tier-0 references (see `props_ref_b.json`).
+2. **Unit 2 - Two-body collision** — LANDED 2026-07-03 (5/5 PASS, `sim/score_collision.py`).
+   `sim/battle.py`: r(theta) contour contact, knockback impulse, budgeted gear-mesh
+   spin-steal, per-body m/I drag. Gate: `docs/unit-2-acceptance-criteria.md`.
+3. **Unit 3 - Win conditions + loop** — LANDED 2026-07-03 (5/5 PASS, `sim/score_match.py`).
+   `sim/match.py`: ring-out/sleep-out/topple, documented tie-break, BYO load contract,
+   deterministic replay. Gate: `docs/unit-3-acceptance-criteria.md`.
+4. **Unit 4 - Derived-stats panel** — LANDED 2026-07-03 (4/4 PASS, `sim/score_stats.py`).
+   `sim/stats.py`: every stat from props via documented STAT_DEFS formulas. Gate:
    `docs/unit-4-acceptance-criteria.md`.
-5. Beyond Unit 4 — keep pushing toward a genuinely playable state (load-your-own-design
-   flow, basic battle/result UI, robustness across the `Community Designs/` variety
-   corpus) per `docs/playable-state-scope.md`. Anything on that doc's out-of-scope list
-   needs a human check-in first.
+5. Beyond Unit 4 — IN PROGRESS: Godot 1v1 match app landed (hot-seat hidden setup with
+   own-trajectory preview, real-geometry GLB rendering, slow-mo/free camera/replay,
+   collision-event framing); `sim/combo.py` mix-and-match builder over the local corpus
+   (31/33 blade sets accept a standard bit). Keep pushing per
+   `docs/playable-state-scope.md`; anything on that doc's out-of-scope list needs a human
+   check-in first.
 
 ---
 
@@ -153,22 +158,36 @@ Scored by `sim/score.py` from `trajectory.json`. All five must pass.
 
 ---
 
-## Repo layout (target after Unit 1)
+## Repo layout (after Units 1-4 + match app)
 
 ```
 sim/
-  analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta) (properties analyzer)
-  precompute.py    # STL folder -> props.json (wraps analyze.py)
-  simulate.py      # props.json -> trajectory.json
-  score.py         # trajectory.json -> pass/fail on 5 criteria
-  params.py        # tunable constants (k_drag, k_prec, k_wobble, spin_topple)
+  analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta) + assembly validation
+  precompute.py    # STL folder -> props.json (+ --glb render-mesh export)
+  simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
+  battle.py        # multi-body segments: contour collision, spin-steal (schema v2)
+  match.py         # BYO loader + launch-log runner + win-condition decider
+  stats.py         # props -> derived stat panel (documented STAT_DEFS formulas)
+  combo.py         # mix-and-match: corpus part catalog + combo folder builder
+  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/match modes)
+  score.py             # Unit 1 gate   (5 criteria + zombie self-test)
+  score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
+  score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
+  score_stats.py       # Unit 4 gate   (4 criteria + degenerate/identical-input self-tests)
+  params.py        # tunable constants (Unit 1 orbit + Unit 2 collision groups)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
   project.godot
-  main.tscn
-  Top.gd           # reads trajectory.json, animates sphere
-  Bowl.gd          # decorative bowl mesh
-  HUD.gd           # spin rate label
+  scenes/Main.tscn
+  scripts/Main.gd            # title -> P1/P2 hidden setup -> battle -> result
+  scripts/PipelineClient.gd  # spawns sim/arc_pipeline.py, polls status.json
+  scripts/TopBody.gd         # runtime GLB load (real geometry), trajectory posing
+  scripts/Playback.gd        # interpolated playback, slow-mo, scrub
+  scripts/CameraRig.gd       # free orbit camera, follow modes, jump-to-collision
+  scripts/Arena.gd           # bowl, R_out ring, time-windowed collision markers
+  scripts/TrajectoryLine.gd  # own-preview line (opponent's is never drawn)
+props.json         # Reference A (PagodaCalm) derived fixture
+props_ref_b.json   # Reference B (THE FIST) derived fixture (3-part, bit missing)
 requirements.txt
 CLAUDE.md
 README.md
@@ -176,6 +195,11 @@ README.md
 
 `Community Designs/` and `Calibration Data/` (repo root, gitignored) are local dev/test
 corpora — not part of the shipped layout. See the "zero bundled top designs" invariant
-above.
+above. `runtime/` (also gitignored) holds per-session pipeline artifacts (props/stats/GLB/
+match JSON, built combos) derived from locally-loaded designs.
+
+Godot smoke test (headless, exercises setup -> preview -> match -> battle -> result):
+`godot --headless --path godot -- --autopilot P1=<combo folder> P2=<combo folder>`
+(add `--write-movie frames/f.png --fixed-fps 10` without `--headless` for rendered frames)
 
 ---

@@ -10,7 +10,7 @@ import os
 import argparse
 import importlib.util
 import json
-import shutil
+
 
 
 def main():
@@ -55,14 +55,6 @@ def main():
     spec.loader.exec_module(score_mod)
 
     ok = score_mod.score(args.traj_out, args.props_out, args.params)
-
-    # Copy trajectory to godot/ if it exists
-    godot_dir = os.path.join(os.path.dirname(sim_dir), "godot")
-    if os.path.isdir(godot_dir):
-        dst = os.path.join(godot_dir, "trajectory.json")
-        shutil.copy2(args.traj_out, dst)
-        print(f"\nCopied trajectory -> {dst}")
-
     sys.exit(0 if ok else 1)
 
 
