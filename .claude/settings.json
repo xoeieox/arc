@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+
+    ],
+    "allow": [
+      "Read(/**)",
+      "Edit(/**)",
+      "Write(/**)"
+    ]
+  }
+}

@@ -89,13 +89,38 @@ authored balance numbers — they came from measuring real physical designs:
 | COM height ratio | 0.242 | 0.285 |
 | bit tip | flat | flat |
 
-**Fixture gap:** only Reference A's full geometry-derived props (including the 360-sample
-`r_env` contour) are checked in, at `props.json`. Reference B is only known from the
-summary stats in the table above — its full `r_env` contour is not in this repository, and
-this repo has no raw STL to regenerate it from (raw combo folders are not vendored here).
-Unit 2's collision model is contour-driven (§6), so a second full fixture with real `r_env`
-data is needed before collision work can be validated against more than one top shape —
-see `docs/unit-2-acceptance-criteria.md`.
+**Fixture gap — CLOSED 2026-07-03:** Reference B's full geometry-derived props (including
+the 360-sample `r_env` contour) are now checked in at `props_ref_b.json`, derived by
+running `precompute.py` against `Community Designs/Leftburst/THE FIST/` (gitignored dev
+corpus; the fixture is derived numbers, not the raw STL — see CLAUDE.md's "zero bundled
+top designs" invariant). One discrepancy vs. the Tier-0 table, diagnosed while closing
+this: the folder today holds only 3 STLs (blade top/metal/bottom) and **no bit part** —
+the table's 4-parts / 101.5 g / flat-bit numbers were derived when a ~1.9 g bit STL was
+still present. The surviving 3-part fixture (99.6 g, I_spin 4.716e4, com_hr 0.279) is
+within ~2% of the table on every simulation-relevant prop, so it stands as Reference B;
+`bit_tip` is `unknown` until a bit is re-added (bit interchangeability is planned work).
+
+**Known open item (2026-07-02) — RESOLVED 2026-07-03:** the old `sim/params.py` values
+only passed Unit 1's gate against Reference A; Reference B failed criterion 1
+(`std_r=1.1mm`, needs >3.0) because the orbit-radius drive term scales as `1/i_spin_factor`
+and THE FIST's `i_spin_factor≈3` left the orbit too stiff to drift. Fixed by re-tuning the
+phenomenological constants (`K_PREC` 1.0→8.0, `K_ORBIT_DAMP` 0.005→0.04) — thresholds
+untouched, per the mandate above. The config was chosen from the set of
+both-references-pass configs by a robustness sweep: criterion 1 must also hold across
+synthetic I_spin factors 0.5x–5x of Reference A (the corpus variety range); the chosen
+config passes 8/8 sweep points. Both references now score 5/5.
+
+**Second independent calibration source: `Calibration Data/SwitchPro/`** (gitignored dev
+corpus, see CLAUDE.md). Real measured friction/inertia/collision data contributed by
+community collaborator SwitchPro — a different kind of ground truth than the STL-derived
+references above: measured friction torque and RPM-decay curves for real combos, a worked
+linear-momentum elastic-collision example directly comparable to Unit 2 criterion 1, and
+~1000 rows of combo-vs-combo comparisons across real parts. See its `README.md` for what
+each sheet covers. Where this repo's `k_drag * spin^2` drag model is phenomenological
+(fit to hit Unit 1's gate, not derived from friction physics), SwitchPro's data models
+drag from actual friction torque — worth cross-checking the two, and potentially informing
+a more physically-grounded drag law, though the current model isn't broken and doesn't
+need replacing just because a richer alternative exists.
 
 ---
 

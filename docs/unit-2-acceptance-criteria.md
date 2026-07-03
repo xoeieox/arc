@@ -61,9 +61,10 @@ what it's doing.
 
 **5. Mass/inertia asymmetry produces asymmetric outcome.**
 Symmetric head-on collision between a light top (Reference A stats) and a heavy top
-(Reference B stats — see the fixture gap noted in `collider-design-brief.md` §2; this
-criterion needs a second real fixture to run against real data, but can be validated
-against literature-typical mass ratios in the interim). PASS if the lighter body's
+(Reference B stats — see the fixture gap noted in `collider-design-brief.md` §2, closeable
+now from `Community Designs/Leftburst/THE FIST/`; `Calibration Data/SwitchPro/Basic
+Collision.csv` also has a worked real elastic-collision example usable as a second
+cross-check). PASS if the lighter body's
 post-collision speed change exceeds the heavier body's by at least 25% (heavier bodies
 resist knockback more) — same shape as Unit 1's criterion 4/5, applied to collision.
 

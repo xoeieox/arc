@@ -4,3 +4,11 @@ __pycache__/
 *.pyo
 .godot/
 .DS_Store
+
+# Local dev/test STL corpus — never bundled or shipped, see CLAUDE.md
+# "Arc ships with zero bundled top designs"
+Community Designs/
+
+# Local dev/calibration data corpus (real measured physics data,
+# real third-party part/brand names) — never bundled or shipped, see CLAUDE.md
+Calibration Data/

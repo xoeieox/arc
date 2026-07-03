@@ -7,7 +7,15 @@ design, print it, attribution routes along the fork graph).
 Inertia = the registry/platform. Collider = the open-source physics sim (this repo's
 Python engine, the developer surface). Arc = the game that uses Collider.
 
-OP Accelerator application submitted 2026-06-30. This is now the primary build focus.
+
+**Mandate for autonomous build agents (Fable 5 or otherwise):** push the physics engine
+and game as far toward a genuinely playable state as reasonably possible, using the
+per-unit acceptance-criteria docs as objective, unsupervised stopping conditions — do not
+stall waiting for a human between checkpoints, but do not invent scope beyond what a
+checkpoint doc or `docs/playable-state-scope.md` covers either. That scope doc also holds
+the explicit do-not-build list (Zephyr/attribution, the Inertia registry, payments,
+multiplayer, additional game modes) — check it before starting work that isn't obviously
+one of the four units below.
 
 ---
 
@@ -31,6 +39,33 @@ Parts share a CAD coordinate origin - NO per-part alignment logic. Validated on 
 **No direct Anthropic API.** All LLM calls go through `call_claude_cli()` / ClaudeQueue if
 ever needed. No `ANTHROPIC_API_KEY` in scripts.
 
+**Arc ships with zero bundled top designs.** No STL/STEP files are packaged as game
+assets, committed as shipped content, or referenced by name (design name, filename, or
+in-repo path) in any UI copy, code, or commit history that ships. Arc only knows how to
+*load* a combo-folder path at runtime — a local filesystem path today; pointing at an
+external registry is future Inertia-platform work, not this repo's job. This is a
+deliberate IP boundary, not a missing feature: Inertia never distributes, hosts, or
+touches any specific third-party design, so a community member who wants to battle
+Beyblade-adjacent homages loads their own files locally and Inertia is never in that
+chain. `Community Designs/` in this repo is a **local, gitignored dev/test corpus** (real
+community-contributed STLs spanning a wide range of geometry) for exercising
+`analyze.py`/`precompute.py` during development and validating Units 2-4 across variety —
+it is never bundled into a build. Checked-in *derived* calibration numbers (e.g. the
+Tier-0 table below, or a future Reference-B `r_env` fixture) are fine — they're
+precomputed numbers, not the original mesh, and existing reference names (PagodaCalm, THE
+FIST) are original community-designer names, not trademarked product names. The one hard
+line: never check in or ship anything that names the actual trademarked product line
+(e.g. no "Beyblade", "Burst Evolution", "MFB" strings in shipped code/copy/filenames).
+
+Same rule applies to `Calibration Data/` (also local, gitignored) — real measured
+friction/inertia/collision data contributed by community collaborator SwitchPro, pulled
+from their live spreadsheet. Unlike `Community Designs/`, this data's cell *contents*
+(not just filenames) are full of real third-party names — actual Beyblade part names AND
+licensed-crossover character names (Marvel, etc.) AND manufacturer brand names (Takara
+Tomy / "TT", Hasbro). Treat every one of those strings the same as "Beyblade" itself:
+fine to read/compute against locally, never to surface in shipped code, UI copy, logs, or
+commit messages. See `Calibration Data/SwitchPro/README.md` for what each sheet is for.
+
 ---
 
 ## Tier-0 reference numbers (do not author these — read from geometry)
@@ -51,6 +86,11 @@ Established 2026-06-30 via combo analysis (`sim/analyze.py`, the properties anal
 PagodaCalm = light grounded smooth defender. THE FIST = heavy spiky high-stamina attacker.
 Archetype separation is clean. These numbers are the ground truth for sim parameter tuning.
 
+Note (2026-07-03): THE FIST's local folder now holds only 3 STLs — its bit STL went
+missing after the table above was derived (hence 4 parts / 101.5 g / flat bit there vs.
+3 parts / 99.6 g / bit unknown from today's geometry; all sim-relevant props agree within
+~2%). The checked-in Reference B fixture (`props_ref_b.json`) is the 3-part derivation.
+
 `sim/analyze.py` is the properties analyzer: point it at one or more combo folders
 (each a directory of STL parts) and it derives mass, I_spin, COM height ratio, and the
 r(theta) contact envelope directly from geometry — no authored stats. `sim/precompute.py`
@@ -61,13 +101,19 @@ first (`numpy`, `trimesh`, `matplotlib`).
 
 ## Build order (riskiest first)
 
-1. **Unit 1 - Feel Gate** — ONE top in a bowl; spin/orbit/decay/topple. Headless score + Godot
-   shell. If one top isn't alive, two won't be. This is the ONLY real unknown. (CURRENT)
+1. **Unit 1 - Feel Gate** — LANDED 2026-06-30 (PR #1 merged, 5/5 criteria PASS). ONE top in
+   a bowl; spin/orbit/decay/topple. Headless score + Godot shell.
 2. Unit 2 - Two tops + r(theta) collision (knockback + spin-steal). Gate:
    `docs/unit-2-acceptance-criteria.md` (mirrors Unit 1's score.py pattern — read this
    before implementing, it's the stopping condition).
-3. Unit 3 - Win conditions + load->battle->result loop
-4. Unit 4 - Read-only derived-stats panel (every number read from geometry)
+3. Unit 3 - Win conditions + load->battle->result loop. Gate:
+   `docs/unit-3-acceptance-criteria.md`.
+4. Unit 4 - Read-only derived-stats panel (every number read from geometry). Gate:
+   `docs/unit-4-acceptance-criteria.md`.
+5. Beyond Unit 4 — keep pushing toward a genuinely playable state (load-your-own-design
+   flow, basic battle/result UI, robustness across the `Community Designs/` variety
+   corpus) per `docs/playable-state-scope.md`. Anything on that doc's out-of-scope list
+   needs a human check-in first.
 
 ---
 
@@ -127,5 +173,9 @@ requirements.txt
 CLAUDE.md
 README.md
 ```
+
+`Community Designs/` and `Calibration Data/` (repo root, gitignored) are local dev/test
+corpora — not part of the shipped layout. See the "zero bundled top designs" invariant
+above.
 
 ---
