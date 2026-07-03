@@ -17,6 +17,13 @@ the explicit do-not-build list (Zephyr/attribution, the Inertia registry, paymen
 multiplayer, additional game modes) — check it before starting work that isn't obviously
 one of the four units below.
 
+**Push to `origin/main` by default after landing gated work.** This repo lives on a
+shared volume the human doesn't poll for local-only commits, so a commit that stays local
+is invisible to them. Once a unit/feature's own gate script(s) pass and any umbrella
+no-regression check is green, `git push origin main` in the same turn — don't wait to be
+asked. Still never force-push, and still hold off entirely on work that hasn't cleared
+its gate.
+
 ---
 
 ## Architecture invariants (hard rules)
