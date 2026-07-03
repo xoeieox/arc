@@ -1,0 +1,392 @@
+"""sim/battle.py — multi-body battle simulation (Unit 2+)
+
+Two (or more) tops sharing one arena. Each body follows the validated Unit 1
+single-top dynamics expressed as a velocity field (identical solo behavior),
+plus an additive impulse-velocity component that collisions push on and floor
+friction decays. Contact uses the per-angle r_env contour, not a circle.
+
+Trajectory schema v2 (design brief §5): every step carries a body_id, output is
+a seeded segment (not "starts at rest at t=0"), lean azimuth is emitted, and
+discrete collision events are recorded for renderers/replay cameras.
+
+Usage:
+    python sim/battle.py --props-a props.json --props-b props_ref_b.json \
+        [--params sim/params.py] [--out battle.json] [--scenario scenario.json]
+
+With no --scenario, runs a default head-on approach in the bowl.
+"""
+import sys
+import os
+import json
+import math
+import argparse
+import importlib.util
+
+I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
+
+
+def load_params(params_path="sim/params.py"):
+    spec = importlib.util.spec_from_file_location("params", params_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _param(params, name, default):
+    return getattr(params, name, default)
+
+
+class Body:
+    def __init__(self, body_id, props, launch, params, r_env_override=None):
+        self.id = body_id
+        self.props = props
+        self.mass = float(props.get("total_mass_g", 50.0))
+        self.I_spin = float(props.get("I_spin", I_SPIN_REF))
+        self.i_f = self.I_spin / I_SPIN_REF
+        self.com_hr = float(props.get("com_height_ratio", 0.25))
+
+        r_env = r_env_override if r_env_override is not None else props.get("r_env")
+        if not r_env:
+            raise ValueError(f"body {body_id}: props has no r_env contour")
+        self.r_env = [float(v) for v in r_env]
+        self.n_env = len(self.r_env)
+
+        # Seed state (segment semantics: any state, not necessarily at-rest t=0)
+        self.x = float(launch.get("x", 0.0))
+        self.y = float(launch.get("y", 0.0))
+        self.vx_imp = float(launch.get("vx", 0.0))
+        self.vy_imp = float(launch.get("vy", 0.0))
+        spin_rpm = float(launch.get("spin_rpm", params.SPIN_0_RPM))
+        self.spin = spin_rpm * 2.0 * math.pi / 60.0 * float(launch.get("spin_dir", 1.0))
+        self.spin_0 = abs(self.spin) if abs(self.spin) > 0 else 1.0
+        self.rot = float(launch.get("rot", 0.0))
+        self.wobble_phase = float(launch.get("wobble_phase", 0.0))
+        self.t_birth = float(launch.get("t", 0.0))
+        self.alive = True
+        self.death_t = None
+        self.death_cause = None
+        self.lean = 0.0
+        self.lean_az = 0.0
+
+    def r_at(self, world_angle):
+        """Contact radius toward a world-frame direction, given current rotation."""
+        a = (world_angle - self.rot) % (2.0 * math.pi)
+        i = int(a / (2.0 * math.pi) * self.n_env) % self.n_env
+        return self.r_env[i]
+
+    def slope_at(self, world_angle):
+        """d(r)/d(theta) at the contact angle (central difference, body frame)."""
+        a = (world_angle - self.rot) % (2.0 * math.pi)
+        i = int(a / (2.0 * math.pi) * self.n_env) % self.n_env
+        dtheta = 2.0 * math.pi / self.n_env
+        return (self.r_env[(i + 1) % self.n_env] - self.r_env[(i - 1) % self.n_env]) / (2.0 * dtheta)
+
+
+def _field_velocity(b, t, params):
+    """Unit 1 polar dynamics as a Cartesian velocity field for body b."""
+    K_PREC = params.K_PREC
+    K_PREC_ANG = params.K_PREC_ANG
+    K_ORBIT_DAMP = _param(params, "K_ORBIT_DAMP", 0.005)
+    K_WOBBLE = params.K_WOBBLE
+    LEAN_0_RAD = params.LEAN_0_RAD
+    WOBBLE_FREQ_HZ = params.WOBBLE_FREQ_HZ
+
+    r = math.hypot(b.x, b.y)
+    spin_abs = abs(b.spin)
+
+    # Wobble amplitude grows as spin decays (same law as simulate.py)
+    wobble_amp = LEAN_0_RAD + K_WOBBLE * max(0.0, 1.0 - spin_abs / b.spin_0) ** 2
+    lean = wobble_amp * abs(math.sin(2.0 * math.pi * WOBBLE_FREQ_HZ * (t - b.t_birth) + b.wobble_phase))
+    b.lean = lean
+    b.wobble_amp = wobble_amp
+
+    if r > 1e-9:
+        e_rx, e_ry = b.x / r, b.y / r
+    else:
+        e_rx, e_ry = 1.0, 0.0
+    # tangential direction follows spin sense (precession sweeps with the spin)
+    s = 1.0 if b.spin >= 0 else -1.0
+    e_tx, e_ty = -e_ry * s, e_rx * s
+
+    v_rad = K_PREC * lean / b.i_f - K_ORBIT_DAMP * r
+    omega = K_PREC_ANG * lean / (b.i_f * max(spin_abs, 1.0))
+    v_tan = omega * r
+
+    # lean azimuth: a precessing top leans outward-of-turn; use radial direction
+    b.lean_az = math.atan2(e_ry, e_rx)
+
+    return v_rad * e_rx + v_tan * e_tx, v_rad * e_ry + v_tan * e_ty
+
+
+def _resolve_contact(b1, b2, t, params, events, contact_budget):
+    """Contour-based contact: detect, impulse (ADD to velocity), de-penetrate,
+    tangential friction, budgeted spin-steal. Returns surface separation (mm)."""
+    E_REST = _param(params, "E_RESTITUTION", 0.55)
+    K_LOBE_REST = _param(params, "K_LOBE_REST", 1.2)
+    MU = _param(params, "MU_CONTACT", 0.25)
+    LAMBDA = _param(params, "LAMBDA_REG_MM_S", 5.0)
+    K_STEAL = _param(params, "K_STEAL", 0.6)
+    STEAL_EFF = _param(params, "K_STEAL_EFF", 0.8)
+    BETA_DEPEN = _param(params, "BETA_DEPEN", 0.4)
+
+    dx, dy = b2.x - b1.x, b2.y - b1.y
+    d = math.hypot(dx, dy)
+    if d < 1e-9:
+        d, dx = 1e-9, 1e-9
+    nx, ny = dx / d, dy / d
+    ang12 = math.atan2(dy, dx)             # direction body1 -> body2
+    r1 = b1.r_at(ang12)
+    r2 = b2.r_at(ang12 + math.pi)
+    sep = d - (r1 + r2)
+    if sep >= 0.0:
+        contact_budget.pop(frozenset((b1.id, b2.id)), None)
+        return sep
+
+    # --- surface normal: center normal tilted by local contour slope ---
+    # (a circle has zero slope -> pure center-to-center; lobes deflect)
+    phi1 = math.atan2(b1.slope_at(ang12), max(r1, 1e-6))
+    phi2 = math.atan2(b2.slope_at(ang12 + math.pi), max(r2, 1e-6))
+    phi = 0.5 * (phi1 - phi2)
+    cphi, sphi = math.cos(phi), math.sin(phi)
+    snx, sny = nx * cphi - ny * sphi, nx * sphi + ny * cphi
+
+    # --- restitution impulse along the surface normal (ADD, never overwrite) ---
+    rvx = b2.vx_imp - b1.vx_imp
+    rvy = b2.vy_imp - b1.vy_imp
+    v_rel_n = rvx * snx + rvy * sny
+    J = 0.0
+    if v_rel_n < 0.0:  # closing
+        # lobed/spiky contact hits harder: restitution grows with local contour
+        # slope (a circle has zero slope -> baseline), capped below 1 so no
+        # energy is created (criterion 1)
+        e_eff = min(0.95, E_REST * (1.0 + K_LOBE_REST * abs(math.sin(phi))))
+        m_eff = 1.0 / (1.0 / b1.mass + 1.0 / b2.mass)
+        J = -(1.0 + e_eff) * v_rel_n * m_eff
+        b1.vx_imp -= J * snx / b1.mass
+        b1.vy_imp -= J * sny / b1.mass
+        b2.vx_imp += J * snx / b2.mass
+        b2.vy_imp += J * sny / b2.mass
+
+        # tangential friction (regularized Coulomb, brief §6):
+        # relative surface slip = translational tangential + rim speeds
+        tx, ty = -sny, snx
+        slip = (rvx * tx + rvy * ty) + (b2.spin * r2 + b1.spin * r1)
+        Jt = -MU * J * slip / math.sqrt(slip * slip + LAMBDA * LAMBDA)
+        b1.vx_imp -= Jt * tx / b1.mass
+        b1.vy_imp -= Jt * ty / b1.mass
+        b2.vx_imp += Jt * tx / b2.mass
+        b2.vy_imp += Jt * ty / b2.mass
+
+    # --- positional de-penetration, split by inverse mass ---
+    corr = -sep * BETA_DEPEN
+    w1 = (1.0 / b1.mass) / (1.0 / b1.mass + 1.0 / b2.mass)
+    b1.x -= corr * nx * w1
+    b1.y -= corr * ny * w1
+    b2.x += corr * nx * (1.0 - w1)
+    b2.y += corr * ny * (1.0 - w1)
+
+    # --- gear-mesh spin-steal: faster |spin| donates to slower, capped by the
+    # donor's pre-contact angular momentum for this contact event ---
+    key = frozenset((b1.id, b2.id))
+    fast, slow = (b1, b2) if abs(b1.spin) >= abs(b2.spin) else (b2, b1)
+    if key not in contact_budget:
+        contact_budget[key] = {"donor": fast.id, "L_pre": fast.I_spin * abs(fast.spin),
+                               "transferred": 0.0}
+    budget = contact_budget[key]
+    dL = 0.0
+    if budget["donor"] == fast.id and abs(fast.spin) > abs(slow.spin):
+        DT_SUB = _param(params, "DT_SUB", params.DT)
+        dL = K_STEAL * (abs(fast.spin) - abs(slow.spin)) * min(fast.I_spin, slow.I_spin) * DT_SUB
+        dL = min(dL, budget["L_pre"] - budget["transferred"])
+        if dL > 0.0:
+            budget["transferred"] += dL
+            fast.spin -= math.copysign(dL / fast.I_spin, fast.spin)
+            # receiver gains |spin| in its own direction (never reverses)
+            slow_dir = 1.0 if slow.spin >= 0 else -1.0
+            slow.spin += slow_dir * (dL * STEAL_EFF / slow.I_spin)
+
+    if J > 0.0:
+        cx = b1.x + (r1 + sep * 0.5) * nx
+        cy = b1.y + (r1 + sep * 0.5) * ny
+        events.append({
+            "t": round(t, 5),
+            "bodies": sorted([b1.id, b2.id]),
+            "x": round(cx, 3), "y": round(cy, 3),
+            "nx": round(snx, 4), "ny": round(sny, 4),
+            "impulse": round(J, 3),
+            "spin_transfer": round(dL, 3),
+            "penetration_mm": round(-sep, 4),
+        })
+    return sep
+
+
+def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
+    """Simulate a multi-body segment.
+
+    body_specs: list of {"id", "props", "launch": {t,x,y,vx,vy,spin_rpm,spin_dir,...},
+                          optional "r_env_override"}
+    Bodies whose launch t is after t_start inject mid-segment (design brief §7).
+    Returns the trajectory dict (schema v2).
+    """
+    DT = params.DT
+    DT_SUB = _param(params, "DT_SUB", 0.004)
+    n_sub = max(1, int(round(DT / DT_SUB)))
+    dt_sub = DT / n_sub
+    params.DT_SUB = dt_sub
+
+    T_MAX = t_max if t_max is not None else params.T_MAX
+    K_DRAG = params.K_DRAG
+    K_IMP_DAMP = _param(params, "K_IMP_DAMP", 1.5)
+    K_WALL = _param(params, "K_WALL", 400.0)
+    R_BOWL = params.R_BOWL_MM
+    LEAN_TOPPLE = _param(params, "LEAN_TOPPLE_RAD", 0.65)
+    SPIN_TOPPLE = params.SPIN_TOPPLE_RPM * 2.0 * math.pi / 60.0
+
+    bodies = [Body(s["id"], s["props"], s.get("launch", {}), params,
+                   r_env_override=s.get("r_env_override")) for s in body_specs]
+
+    steps = []
+    events = []
+    contact_budget = {}
+    imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
+
+    t = t_start
+    n_steps = int(round((T_MAX - t_start) / DT))
+    for istep in range(n_steps + 1):
+        active = [b for b in bodies if b.t_birth <= t + 1e-9]
+
+        # emit
+        for b in active:
+            vfx, vfy = (0.0, 0.0)
+            if b.alive:
+                vfx, vfy = _field_velocity(b, t, params)
+            steps.append({
+                "t": round(t, 4),
+                "body_id": b.id,
+                "x": round(b.x, 4), "y": round(b.y, 4),
+                "vx": round(vfx + b.vx_imp, 4), "vy": round(vfy + b.vy_imp, 4),
+                "spin": round(b.spin, 4),
+                "rot": round(b.rot % (2.0 * math.pi), 5),
+                "lean": round(b.lean, 6),
+                "lean_az": round(b.lean_az, 5),
+                "alive": b.alive,
+            })
+        if istep == n_steps:
+            break
+
+        for _ in range(n_sub):
+            live = [b for b in active if b.alive]
+            for b in live:
+                # 1. spin decay (signed, same quadratic law)
+                b.spin -= K_DRAG * b.spin * abs(b.spin) * dt_sub
+
+                # 2. velocity field + impulse velocity -> position
+                vfx, vfy = _field_velocity(b, t, params)
+                b.x += (vfx + b.vx_imp) * dt_sub
+                b.y += (vfy + b.vy_imp) * dt_sub
+
+                # 3. impulse velocity decays (floor friction)
+                b.vx_imp *= imp_decay
+                b.vy_imp *= imp_decay
+
+                # 4. soft bowl wall (restoring accel — knockback CAN overcome it)
+                r = math.hypot(b.x, b.y)
+                if r > R_BOWL and r > 1e-9:
+                    a_wall = K_WALL * (r - R_BOWL)
+                    b.vx_imp -= a_wall * (b.x / r) * dt_sub
+                    b.vy_imp -= a_wall * (b.y / r) * dt_sub
+
+                # 5. rotation accumulates (drives contour orientation)
+                b.rot += b.spin * dt_sub
+
+            # 6. contour contact for each live pair
+            for i in range(len(live)):
+                for j in range(i + 1, len(live)):
+                    _resolve_contact(live[i], live[j], t, params, events, contact_budget)
+
+            # 7. topple check (same triggers as simulate.py)
+            for b in live:
+                if b.wobble_amp is not None and (b.wobble_amp > LEAN_TOPPLE or abs(b.spin) < SPIN_TOPPLE):
+                    b.alive = False
+                    b.death_t = t
+                    b.death_cause = "sleep_out" if abs(b.spin) < SPIN_TOPPLE else "topple"
+
+            t += dt_sub
+        t = round(t_start + (istep + 1) * DT, 6)
+
+    traj = {
+        "schema": 2,
+        "t_start": t_start,
+        "dt": DT,
+        "arena": {"R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0)},
+        "bodies": {
+            b.id: {
+                "name": b.props.get("name", b.id),
+                "total_mass_g": b.mass,
+                "I_spin": b.I_spin,
+                "com_height_ratio": b.com_hr,
+                "spin_0": b.spin_0,
+                "t_birth": b.t_birth,
+                "death_t": b.death_t,
+                "death_cause": b.death_cause,
+            } for b in bodies
+        },
+        "params": {k: getattr(params, k) for k in dir(params)
+                   if not k.startswith("_") and isinstance(getattr(params, k), (int, float, str))},
+        "steps": steps,
+        "collisions": events,
+    }
+
+    if out_path:
+        with open(out_path, "w") as f:
+            json.dump(traj, f)
+        print(f"battle: wrote {out_path}")
+        print(f"  bodies     : {', '.join(traj['bodies'])}")
+        print(f"  steps      : {len(steps)}")
+        print(f"  collisions : {len(events)}")
+
+    return traj
+
+
+def default_scenario():
+    """Head-on approach: two tops launched at opposite sides, pushed inward."""
+    return {
+        "t_max": 20.0,
+        "launches": [
+            {"id": "A", "t": 0.0, "x": -40.0, "y": 0.0, "vx": 120.0, "vy": 0.0,
+             "spin_rpm": 3000.0, "spin_dir": 1.0},
+            {"id": "B", "t": 0.0, "x": 40.0, "y": 0.0, "vx": -120.0, "vy": 0.0,
+             "spin_rpm": 2400.0, "spin_dir": 1.0},
+        ],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Multi-body battle simulation")
+    parser.add_argument("--props-a", default="props.json")
+    parser.add_argument("--props-b", default="props_ref_b.json")
+    parser.add_argument("--params", default="sim/params.py")
+    parser.add_argument("--scenario", default=None, help="scenario JSON path")
+    parser.add_argument("--out", default="battle.json")
+    args = parser.parse_args()
+
+    params = load_params(args.params)
+    with open(args.props_a) as f:
+        props_a = json.load(f)
+    with open(args.props_b) as f:
+        props_b = json.load(f)
+
+    scen = default_scenario()
+    if args.scenario:
+        with open(args.scenario) as f:
+            scen = json.load(f)
+
+    props_by_id = {"A": props_a, "B": props_b}
+    body_specs = [{"id": l["id"], "props": props_by_id[l["id"]], "launch": l}
+                  for l in scen["launches"]]
+
+    simulate_battle(body_specs, params, t_max=scen.get("t_max"), out_path=args.out)
+
+
+if __name__ == "__main__":
+    main()

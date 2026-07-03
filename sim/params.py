@@ -34,6 +34,19 @@ LEAN_TOPPLE_RAD = 0.65  # primary topple trigger: wobble_amp exceeds this angle 
 # Bowl geometry
 R_BOWL_MM = 80.0
 K_WALL = 400.0             # wall restoring accel (mm/s^2 per mm overshoot)
+R_OUT_MM = 110.0           # arena boundary: center crossing = ring-out (Unit 3)
+
+# Collision (Unit 2, sim/battle.py) — phenomenological, tuned against
+# sim/score_collision.py's gate; see docs/unit-2-acceptance-criteria.md
+E_RESTITUTION = 0.55       # normal restitution (<=1; criterion 1 enforces)
+K_LOBE_REST = 2.0          # restitution boost from contour slope (0 for circle)
+MU_CONTACT = 0.25          # tangential contact friction coefficient
+LAMBDA_REG_MM_S = 5.0      # slip-velocity regularizer (brief §6: no v=0 blowup)
+K_STEAL = 0.6              # gear-mesh spin-steal rate (1/s, faster->slower)
+K_STEAL_EFF = 0.8          # receiver efficiency of stolen angular momentum
+BETA_DEPEN = 0.4           # positional de-penetration factor per substep
+K_IMP_DAMP = 1.5           # impulse-velocity floor-friction decay (1/s)
+DT_SUB = 0.004             # collision substep (s); DT/DT_SUB substeps per emit
 
 # Simulation
 DT = 0.02
