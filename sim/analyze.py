@@ -182,6 +182,34 @@ def analyze_folder(folder):
     # distinct Z values = shared CAD origin (correct); all ~0 = individually centered (bad)
     part_com_z = [(f, float((m.center_mass - com) @ axis)) for f, _, _, m, _ in loaded]
 
+    # validation: a part whose XY-COM sits far off the spin axis (relative to
+    # its own size) is almost certainly print-layout exported (parts laid out
+    # side by side, not assembled at a shared origin). We deliberately do NOT
+    # auto-align (CLAUDE.md invariant: no per-part alignment logic) — flag it
+    # so loaders can reject/warn instead of simulating a garbage contour.
+    warnings = []
+    for f, _, _, m, _ in loaded:
+        d = m.center_mass - com
+        radial = d - (d @ axis) * axis
+        off = float(np.linalg.norm(radial))
+        ext = m.vertices - m.center_mass
+        part_r = float(np.sqrt(((ext - (ext @ axis)[:, None] * axis) ** 2).sum(axis=1)).max())
+        if part_r > 0 and off > 0.75 * part_r:
+            warnings.append(
+                f"part '{f}' XY-COM is {off:.1f}mm off the spin axis "
+                f"(part radius {part_r:.1f}mm) — likely print-layout export, "
+                f"combo does not share a CAD origin")
+
+    # validation: derived numbers must be finite — garbage geometry must fail
+    # loudly, never silently feed the sim
+    for label, val in (("total_mass", total_mass), ("I_spin", I_spin),
+                       ("com_height_ratio", com_ht)):
+        if not np.isfinite(val):
+            raise ValueError(f"{os.path.basename(folder)}: non-finite {label} "
+                             f"derived from geometry")
+    if not np.all(np.isfinite(r_env)):
+        raise ValueError(f"{os.path.basename(folder)}: non-finite r_env contour")
+
     return dict(
         name=os.path.basename(folder.rstrip("/")),
         parts=[(f, mat) for f, mat, _, _, _ in loaded],
@@ -199,6 +227,7 @@ def analyze_folder(folder):
         lobes=lobes,
         bit_tip=bit_tip,
         n_parts=len(loaded),
+        warnings=warnings,
     )
 
 

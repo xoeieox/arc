@@ -12,3 +12,7 @@ Community Designs/
 # Local dev/calibration data corpus (real measured physics data,
 # real third-party part/brand names) — never bundled or shipped, see CLAUDE.md
 Calibration Data/
+
+# Runtime artifacts derived from locally-loaded designs (props/stats/GLB/match
+# outputs for the Godot shell) — never bundled or shipped
+runtime/

@@ -239,19 +239,28 @@ def crit5_byo_contract(props_a_path):
     except match_mod.LoadError:
         checks.append(("missing-player errors", True))
 
-    # dev-time corpus variety (skipped cleanly if the gitignored corpus is absent)
+    # dev-time corpus variety (skipped cleanly if the gitignored corpus is
+    # absent). Folders the loader REJECTS for assembly validation are the
+    # loader working as intended (designer-quirk pairings can be impossible) —
+    # use the first two that load cleanly.
     corpus = os.path.join(os.path.dirname(SIM_DIR), "Community Designs", "Leftburst")
     if os.path.isdir(corpus):
-        folders = [os.path.join(corpus, d) for d in sorted(os.listdir(corpus))
-                   if os.path.isdir(os.path.join(corpus, d))][:2]
-        if len(folders) == 2:
+        loaded = []
+        for d in sorted(os.listdir(corpus)):
+            fp = os.path.join(corpus, d)
+            if not os.path.isdir(fp):
+                continue
             try:
-                p1, p2 = match_mod.load_top(folders[0]), match_mod.load_top(folders[1])
-                distinct = (p1["total_mass_g"] != p2["total_mass_g"]
-                            or p1["I_spin"] != p2["I_spin"])
-                checks.append(("corpus folders -> distinct props", distinct))
-            except match_mod.LoadError as e:
-                checks.append((f"corpus load ({e})", False))
+                loaded.append(match_mod.load_top(fp))
+            except match_mod.LoadError:
+                continue
+            if len(loaded) == 2:
+                break
+        if len(loaded) == 2:
+            p1, p2 = loaded
+            distinct = (p1["total_mass_g"] != p2["total_mass_g"]
+                        or p1["I_spin"] != p2["I_spin"])
+            checks.append(("corpus folders -> distinct props", distinct))
     return {"pass": all(ok for _, ok in checks), "checks": checks}
 
 

@@ -91,6 +91,16 @@ def load_top(path):
         raise LoadError(f"invalid props from {path}: missing {missing}")
     if not props["r_env"] or float(props["total_mass_g"]) <= 0:
         raise LoadError(f"degenerate props from {path} (empty r_env or non-positive mass)")
+    vals = [float(props["total_mass_g"]), float(props["I_spin"]),
+            float(props["com_height_ratio"])] + [float(v) for v in props["r_env"]]
+    if not all(math.isfinite(v) for v in vals):
+        raise LoadError(f"non-finite props from {path} — bad geometry must not "
+                        f"reach the simulator")
+    if props.get("warnings"):
+        raise LoadError(f"design at {path} failed assembly validation: "
+                        + "; ".join(props["warnings"])
+                        + " (designer-quirk pairings can be impossible — pick "
+                          "parts that share a CAD origin)")
     return props
 
 
