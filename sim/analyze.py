@@ -31,9 +31,11 @@ METAL_KEYWORDS = {
 }
 
 BIT_TIP_MAP = {
-    "mf": "flat", "metalflat": "flat", "flat": "flat",
-    "mb": "ball", "metalball": "ball", "ball": "ball",
-    "point": "point", "needle": "point", "sharp": "point",
+    "mf": "flat", "metalflat": "flat", "flat": "flat", "xf": "flat",
+    "mb": "ball", "metalball": "ball", "ball": "ball", "orb": "ball",
+    "lowball": "ball", "boundball": "ball", "metalball_plastic": "ball",
+    "point": "point", "needle": "point", "sharp": "point", "spike": "point",
+    "lowneedle": "point", "freespike": "point",
     "rf": "rubber", "rubberflat": "rubber", "rubber": "rubber",
 }
 
