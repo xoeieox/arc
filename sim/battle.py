@@ -23,6 +23,7 @@ import argparse
 import importlib.util
 
 I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
+MASS_REF_G = 44.6     # PagodaCalm reference mass (g)
 
 
 def load_params(params_path="sim/params.py"):
@@ -44,6 +45,11 @@ class Body:
         self.I_spin = float(props.get("I_spin", I_SPIN_REF))
         self.i_f = self.I_spin / I_SPIN_REF
         self.com_hr = float(props.get("com_height_ratio", 0.25))
+        # Per-body drag: friction torque ~ mass, deceleration ~ torque/I_spin,
+        # so relative spin decay scales with (m/I) — geometry-derived stamina
+        # (heavy high-I attackers genuinely outlast light tops), never authored.
+        # Normalized so Reference A (PagodaCalm) keeps exactly K_DRAG.
+        self.k_drag_scale = (self.mass / self.I_spin) / (MASS_REF_G / I_SPIN_REF)
 
         r_env = r_env_override if r_env_override is not None else props.get("r_env")
         if not r_env:
@@ -277,8 +283,8 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         for _ in range(n_sub):
             live = [b for b in active if b.alive]
             for b in live:
-                # 1. spin decay (signed, same quadratic law)
-                b.spin -= K_DRAG * b.spin * abs(b.spin) * dt_sub
+                # 1. spin decay (signed, same quadratic law; per-body m/I scale)
+                b.spin -= K_DRAG * b.k_drag_scale * b.spin * abs(b.spin) * dt_sub
 
                 # 2. velocity field + impulse velocity -> position
                 vfx, vfy = _field_velocity(b, t, params)
@@ -289,12 +295,20 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 b.vx_imp *= imp_decay
                 b.vy_imp *= imp_decay
 
-                # 4. soft bowl wall (restoring accel — knockback CAN overcome it)
+                # 4. soft bowl wall (restoring accel — knockback CAN overcome it).
+                #    Applies only inside R_OUT: past the arena boundary the body
+                #    has left the bowl and must not be shoved back in.
                 r = math.hypot(b.x, b.y)
-                if r > R_BOWL and r > 1e-9:
+                R_OUT = _param(params, "R_OUT_MM", 110.0)
+                if R_BOWL < r <= R_OUT:
                     a_wall = K_WALL * (r - R_BOWL)
                     b.vx_imp -= a_wall * (b.x / r) * dt_sub
                     b.vy_imp -= a_wall * (b.y / r) * dt_sub
+                elif r > R_OUT:
+                    # ring-out: geometry alone (center crossed R_OUT), Unit 3
+                    b.alive = False
+                    b.death_t = t
+                    b.death_cause = "ring_out"
 
                 # 5. rotation accumulates (drives contour orientation)
                 b.rot += b.spin * dt_sub
@@ -306,6 +320,8 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
 
             # 7. topple check (same triggers as simulate.py)
             for b in live:
+                if not b.alive:
+                    continue  # already ring-out'd this substep
                 if b.wobble_amp is not None and (b.wobble_amp > LEAN_TOPPLE or abs(b.spin) < SPIN_TOPPLE):
                     b.alive = False
                     b.death_t = t
@@ -326,6 +342,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 "I_spin": b.I_spin,
                 "com_height_ratio": b.com_hr,
                 "spin_0": b.spin_0,
+                "k_drag_eff": K_DRAG * b.k_drag_scale,
                 "t_birth": b.t_birth,
                 "death_t": b.death_t,
                 "death_cause": b.death_cause,

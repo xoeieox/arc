@@ -116,7 +116,7 @@ def crit1_momentum(traj, masses):
             "vr_before": vr_before, "vr_after": vr_after}
 
 
-def crit2_spin_steal(traj, inertias, k_drag):
+def crit2_spin_steal(traj, inertias, k_drag_by_body):
     """One-directional, bounded spin transfer across the first contact event."""
     evs = traj["collisions"]
     if not evs:
@@ -140,13 +140,14 @@ def crit2_spin_steal(traj, inertias, k_drag):
     # drag-only baseline over the window (quadratic drag: 1/s = 1/s0 + k*dt)
     dt = after[slow]["t"] - before[slow]["t"]
 
-    def drag_only(s0, dt):
-        return s0 / (1.0 + k_drag * s0 * dt) if s0 > 0 else 0.0
+    def drag_only(bid, s0, dt):
+        k = k_drag_by_body[bid] if isinstance(k_drag_by_body, dict) else k_drag_by_body
+        return s0 / (1.0 + k * s0 * dt) if s0 > 0 else 0.0
 
     tol = 1e-6
-    slow_ok = s_a[slow] >= drag_only(s_b[slow], dt) - tol       # gained (or kept) spin
+    slow_ok = s_a[slow] >= drag_only(slow, s_b[slow], dt) - tol  # gained (or kept) spin
     fast_ok = s_a[fast] <= s_b[fast] + tol                       # never speeds up
-    dL_recv = inertias[slow] * max(0.0, s_a[slow] - drag_only(s_b[slow], dt))
+    dL_recv = inertias[slow] * max(0.0, s_a[slow] - drag_only(slow, s_b[slow], dt))
     L_donor = inertias[fast] * s_b[fast]
     bound_ok = dL_recv <= L_donor + tol
     return {"pass": slow_ok and fast_ok and bound_ok,
@@ -342,7 +343,10 @@ def score(props_a_path, props_b_path, params_path, traj_out=None):
     r_envs = {"A": props_a["r_env"], "B": props_b["r_env"]}
 
     r1 = crit1_momentum(traj, masses)
-    r2 = crit2_spin_steal(traj, inertias, params.K_DRAG)
+    # drag baseline must use the slow body's own effective drag (per-body m/I scale)
+    k_drag_by_body = {bid: b.get("k_drag_eff", params.K_DRAG)
+                      for bid, b in traj["bodies"].items()}
+    r2 = crit2_spin_steal(traj, inertias, k_drag_by_body)
     r3 = crit3_no_interpenetration(traj, r_envs)
     r4 = crit4_contour_sensitivity(props_a, props_b, params, scenario)
     r5 = crit5_mass_asymmetry(props_a, props_b, params)
