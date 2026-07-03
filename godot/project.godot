@@ -1,6 +1,4 @@
 ; Engine configuration file.
-; It's best edited using the editor UI and not directly,
-; since the properties are organized in sections.
 
 config_version=5
 
@@ -14,7 +12,3 @@ config/features=PackedStringArray("4.3", "Forward Plus")
 
 environment/defaults/default_clear_color=Color(0.08, 0.08, 0.10, 1)
 renderer/rendering_method="forward_plus"
-
-[global_customization]
-
-trajectory_path="res://trajectory.json"

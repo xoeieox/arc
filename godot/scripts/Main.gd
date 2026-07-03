@@ -1,0 +1,657 @@
+## Main.gd — Arc match shell: title -> P1 setup -> P2 setup -> battle -> result.
+##
+## Architecture invariant: this app renders and collects input ONLY. All
+## physics — precompute, previews, the match itself — happens in Python via
+## sim/arc_pipeline.py (see PipelineClient). Designs are loaded from explicit
+## local paths at runtime; nothing is bundled (zero-bundled-designs invariant).
+##
+## Hidden-setup rule: during setup each player may preview their OWN
+## trajectory line; the opponent's is never shown. Battle playback supports
+## slow-mo, pause, scrubbing, free camera, and jump-to-collision framing.
+extends Node3D
+
+enum State { TITLE, SETUP, SIMULATING, BATTLE, RESULT }
+
+const PLAYER_COLORS := {"P1": Color(0.35, 0.65, 1.0), "P2": Color(1.0, 0.45, 0.35)}
+const SPAWN_R := 45.0
+
+var state: int = State.TITLE
+var setup_player: String = "P1"
+var pipeline: PipelineClient
+var arena: Arena
+var cam_rig: CameraRig
+var playback: Playback
+var bodies: Dictionary = {}          # body_id -> TopBody
+var preview_line: TrajectoryLine
+var match_data: Dictionary = {}
+
+# per-player setup state (launch params live here until the match request)
+var setup: Dictionary = {
+	"P1": {"path": "", "loaded": false, "angle_deg": 180.0, "aim_deg": 0.0,
+			"power": 140.0, "spin_rpm": 3000.0, "spin_dir": 1.0},
+	"P2": {"path": "", "loaded": false, "angle_deg": 0.0, "aim_deg": 180.0,
+			"power": 140.0, "spin_rpm": 3000.0, "spin_dir": 1.0},
+}
+
+# ---- UI nodes (built in code) ----
+var ui: CanvasLayer
+var title_panel: Control
+var setup_panel: Control
+var busy_panel: Control
+var busy_label: Label
+var battle_hud: Control
+var result_panel: Control
+var file_dialog: FileDialog
+var _setup_widgets: Dictionary = {}
+var _hud_widgets: Dictionary = {}
+var _pending_action: String = ""     # what the current pipeline call is for
+
+# autopilot: self-driving smoke run (--autopilot P1=<path> P2=<path>), used
+# for headless/movie verification — exercises setup, preview, match, battle
+var autopilot: bool = false
+var _auto_stage: int = 0
+var _auto_paths: Dictionary = {}
+var _auto_result_frames: int = 0
+
+func _ready() -> void:
+	pipeline = PipelineClient.new()
+	add_child(pipeline)
+	pipeline.finished.connect(_on_pipeline_finished)
+
+	arena = Arena.new()
+	add_child(arena)
+	cam_rig = CameraRig.new()
+	add_child(cam_rig)
+	playback = Playback.new()
+	add_child(playback)
+	preview_line = TrajectoryLine.new()
+	add_child(preview_line)
+
+	ui = CanvasLayer.new()
+	add_child(ui)
+	_build_title()
+	_build_setup_panel()
+	_build_busy_panel()
+	_build_battle_hud()
+	_build_result_panel()
+	_build_file_dialog()
+	_enter_title()
+	_parse_autopilot_args()
+	if autopilot:
+		_start_setup()
+		_auto_stage = 1
+		busy_label.text = "autopilot: analyzing both designs…"
+		busy_panel.visible = true
+		pipeline.request({"mode": "setup", "tops": _auto_paths})
+
+func _parse_autopilot_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	for i in range(args.size()):
+		if args[i] == "--autopilot":
+			autopilot = true
+		elif args[i].begins_with("P1=") or args[i].begins_with("P2="):
+			var kv := args[i].split("=", true, 1)
+			_auto_paths[kv[0]] = kv[1]
+	if autopilot and _auto_paths.size() != 2:
+		push_error("autopilot needs P1=<path> P2=<path>")
+		autopilot = false
+
+func _autopilot_next(ok: bool, error: String) -> void:
+	if not ok:
+		printerr("AUTOPILOT FAIL at stage %d: %s" % [_auto_stage, error])
+		get_tree().quit(1)
+		return
+	match _auto_stage:
+		1:  # setup done -> preview P1 (own-line rule exercised)
+			_auto_stage = 2
+			setup["P1"]["loaded"] = true
+			setup["P2"]["loaded"] = true
+			pipeline.request({
+				"mode": "preview",
+				"tops": {"P1": pipeline.artifact_path("props_P1.json")},
+				"launches": [_launch_dict("P1")],
+				"t_max": 10.0,
+			})
+		2:  # preview done -> show line briefly, then match
+			_auto_stage = 3
+			var traj: Variant = pipeline.read_json("preview_P1.json")
+			if traj != null:
+				preview_line.show_trajectory(traj, PLAYER_COLORS["P1"], Callable(Arena, "bowl_height"))
+			_request_match()
+		3:  # match done -> battle (handled by normal flow); quit later
+			_auto_stage = 4
+
+# ======================================================================
+# UI construction
+# ======================================================================
+func _panel_style() -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.10, 0.11, 0.14, 0.92)
+	sb.corner_radius_top_left = 8
+	sb.corner_radius_top_right = 8
+	sb.corner_radius_bottom_left = 8
+	sb.corner_radius_bottom_right = 8
+	sb.content_margin_left = 14
+	sb.content_margin_right = 14
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 12
+	return sb
+
+func _build_title() -> void:
+	title_panel = CenterContainer.new()
+	title_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var box := VBoxContainer.new()
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	var name_label := Label.new()
+	name_label.text = "A R C"
+	name_label.add_theme_font_size_override("font_size", 64)
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(name_label)
+	var sub := Label.new()
+	sub.text = "battling tops on the Collider physics engine\nbring your own designs — nothing is bundled"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.modulate = Color(1, 1, 1, 0.6)
+	box.add_child(sub)
+	box.add_child(_spacer(24))
+	var start := Button.new()
+	start.text = "  Start 1v1 Match  "
+	start.pressed.connect(_start_setup)
+	box.add_child(start)
+	title_panel.add_child(box)
+	ui.add_child(title_panel)
+
+func _spacer(h: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, h)
+	return c
+
+func _build_setup_panel() -> void:
+	setup_panel = PanelContainer.new()
+	setup_panel.add_theme_stylebox_override("panel", _panel_style())
+	setup_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	setup_panel.position = Vector2(12, 12)
+	setup_panel.custom_minimum_size = Vector2(380, 0)
+	var box := VBoxContainer.new()
+	setup_panel.add_child(box)
+
+	var header := Label.new()
+	header.add_theme_font_size_override("font_size", 22)
+	box.add_child(header)
+	_setup_widgets["header"] = header
+
+	var hint := Label.new()
+	hint.text = "hot-seat: the other player should look away —\nyour preview line is for your eyes only"
+	hint.modulate = Color(1, 1, 1, 0.55)
+	box.add_child(hint)
+	box.add_child(_spacer(8))
+
+	var pick := Button.new()
+	pick.text = "Choose design folder…"
+	pick.pressed.connect(func() -> void: file_dialog.popup_centered_ratio(0.6))
+	box.add_child(pick)
+	var path_label := Label.new()
+	path_label.text = "(no design loaded)"
+	path_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	path_label.modulate = Color(1, 1, 1, 0.7)
+	box.add_child(path_label)
+	_setup_widgets["path"] = path_label
+
+	var stats_label := Label.new()
+	stats_label.text = ""
+	box.add_child(stats_label)
+	_setup_widgets["stats"] = stats_label
+	box.add_child(_spacer(8))
+
+	_setup_widgets["angle"] = _add_slider(box, "Launch position (deg around rim)", -180.0, 180.0, 1.0)
+	_setup_widgets["aim"] = _add_slider(box, "Aim (deg)", -180.0, 180.0, 1.0)
+	_setup_widgets["power"] = _add_slider(box, "Power (mm/s)", 60.0, 300.0, 5.0)
+	_setup_widgets["rpm"] = _add_slider(box, "Spin (RPM)", 1500.0, 4500.0, 50.0)
+
+	var dir_check := CheckButton.new()
+	dir_check.text = "Reverse spin (CW)"
+	box.add_child(dir_check)
+	_setup_widgets["dir"] = dir_check
+	box.add_child(_spacer(8))
+
+	var row := HBoxContainer.new()
+	var prev_btn := Button.new()
+	prev_btn.text = "Preview my trajectory"
+	prev_btn.pressed.connect(_request_preview)
+	row.add_child(prev_btn)
+	_setup_widgets["preview_btn"] = prev_btn
+	var lock_btn := Button.new()
+	lock_btn.text = "Lock in"
+	lock_btn.pressed.connect(_lock_in)
+	row.add_child(lock_btn)
+	_setup_widgets["lock_btn"] = lock_btn
+	box.add_child(row)
+
+	ui.add_child(setup_panel)
+
+func _add_slider(parent: Control, label_text: String, lo: float, hi: float, step: float) -> HSlider:
+	var l := Label.new()
+	l.text = label_text
+	parent.add_child(l)
+	var s := HSlider.new()
+	s.min_value = lo
+	s.max_value = hi
+	s.step = step
+	s.custom_minimum_size = Vector2(320, 16)
+	s.value_changed.connect(func(v: float) -> void:
+		l.text = "%s: %.0f" % [label_text.split(":")[0], v]
+		_on_setup_changed())
+	parent.add_child(s)
+	return s
+
+func _build_busy_panel() -> void:
+	busy_panel = CenterContainer.new()
+	busy_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", _panel_style())
+	busy_label = Label.new()
+	busy_label.text = "computing…"
+	busy_label.add_theme_font_size_override("font_size", 20)
+	pc.add_child(busy_label)
+	busy_panel.add_child(pc)
+	ui.add_child(busy_panel)
+
+func _build_battle_hud() -> void:
+	battle_hud = Control.new()
+	battle_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	battle_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var top_box := HBoxContainer.new()
+	top_box.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top_box.position = Vector2(12, 8)
+	top_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for p in ["P1", "P2"]:
+		var l := Label.new()
+		l.add_theme_font_size_override("font_size", 18)
+		l.add_theme_color_override("font_color", PLAYER_COLORS[p])
+		l.custom_minimum_size = Vector2(420, 0)
+		top_box.add_child(l)
+		_hud_widgets[p] = l
+	battle_hud.add_child(top_box)
+
+	var help := Label.new()
+	help.text = "space pause · 1/2/3/4 speed 0.1/0.5/1/2x · ←/→ scrub · N/P jump to collision · F follow · drag orbit · wheel zoom · R replay · esc quit to result"
+	help.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	help.position = Vector2(12, -52)
+	help.modulate = Color(1, 1, 1, 0.5)
+	battle_hud.add_child(help)
+
+	var time_label := Label.new()
+	time_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	time_label.position = Vector2(12, -76)
+	battle_hud.add_child(time_label)
+	_hud_widgets["time"] = time_label
+
+	var slider := HSlider.new()
+	slider.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	slider.offset_left = 12
+	slider.offset_right = -12
+	slider.offset_top = -28
+	slider.offset_bottom = -12
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.001
+	slider.value_changed.connect(func(v: float) -> void:
+		if state == State.BATTLE and not _scrub_from_playback:
+			playback.seek(v * playback.t_end))
+	battle_hud.add_child(slider)
+	_hud_widgets["slider"] = slider
+
+	ui.add_child(battle_hud)
+
+var _scrub_from_playback := false
+
+func _build_result_panel() -> void:
+	result_panel = CenterContainer.new()
+	result_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	result_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", _panel_style())
+	var box := VBoxContainer.new()
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	pc.add_child(box)
+	var banner := Label.new()
+	banner.add_theme_font_size_override("font_size", 34)
+	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(banner)
+	_hud_widgets["banner"] = banner
+	var detail := Label.new()
+	detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	detail.modulate = Color(1, 1, 1, 0.75)
+	box.add_child(detail)
+	_hud_widgets["detail"] = detail
+	box.add_child(_spacer(14))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var replay_btn := Button.new()
+	replay_btn.text = "Watch replay"
+	replay_btn.pressed.connect(_start_replay)
+	row.add_child(replay_btn)
+	var again_btn := Button.new()
+	again_btn.text = "New match"
+	again_btn.pressed.connect(_start_setup)
+	row.add_child(again_btn)
+	box.add_child(row)
+	result_panel.add_child(pc)
+	ui.add_child(result_panel)
+
+func _build_file_dialog() -> void:
+	file_dialog = FileDialog.new()
+	file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	file_dialog.title = "Choose a combo folder (a directory of STL parts)"
+	file_dialog.dir_selected.connect(_on_folder_chosen)
+	ui.add_child(file_dialog)
+
+# ======================================================================
+# State transitions
+# ======================================================================
+func _show_only(panel: Control) -> void:
+	for p in [title_panel, setup_panel, busy_panel, battle_hud, result_panel]:
+		p.visible = (p == panel)
+
+func _enter_title() -> void:
+	state = State.TITLE
+	_show_only(title_panel)
+	cam_rig.jump_to(Vector3.ZERO, 320.0)
+
+func _start_setup() -> void:
+	state = State.SETUP
+	setup_player = "P1"
+	match_data = {}
+	playback.loaded = false
+	for bid in bodies:
+		bodies[bid].queue_free()
+	bodies.clear()
+	arena.clear_markers()
+	preview_line.clear()
+	setup["P1"]["loaded"] = false
+	setup["P2"]["loaded"] = false
+	_refresh_setup_ui()
+	_show_only(setup_panel)
+	cam_rig.jump_to(Vector3.ZERO, 300.0)
+
+func _refresh_setup_ui() -> void:
+	var s: Dictionary = setup[setup_player]
+	_setup_widgets["header"].text = "%s — set up your shot" % setup_player
+	_setup_widgets["header"].add_theme_color_override("font_color", PLAYER_COLORS[setup_player])
+	_setup_widgets["path"].text = s["path"] if s["path"] != "" else "(no design loaded)"
+	_setup_widgets["stats"].text = ""
+	_setup_widgets["angle"].set_value_no_signal(s["angle_deg"])
+	_setup_widgets["aim"].set_value_no_signal(s["aim_deg"])
+	_setup_widgets["power"].set_value_no_signal(s["power"])
+	_setup_widgets["rpm"].set_value_no_signal(s["spin_rpm"])
+	_setup_widgets["dir"].set_pressed_no_signal(s["spin_dir"] < 0)
+	_setup_widgets["preview_btn"].disabled = not s["loaded"]
+	_setup_widgets["lock_btn"].disabled = not s["loaded"]
+	if s["loaded"]:
+		_show_stats(setup_player)
+
+func _on_setup_changed() -> void:
+	if state != State.SETUP:
+		return
+	var s: Dictionary = setup[setup_player]
+	s["angle_deg"] = _setup_widgets["angle"].value
+	s["aim_deg"] = _setup_widgets["aim"].value
+	s["power"] = _setup_widgets["power"].value
+	s["spin_rpm"] = _setup_widgets["rpm"].value
+	s["spin_dir"] = -1.0 if _setup_widgets["dir"].button_pressed else 1.0
+	preview_line.clear()  # stale after any parameter change
+
+func _on_folder_chosen(dir: String) -> void:
+	setup[setup_player]["path"] = dir
+	setup[setup_player]["loaded"] = false
+	_pending_action = "setup_" + setup_player
+	busy_label.text = "analyzing geometry…"
+	busy_panel.visible = true
+	pipeline.request({"mode": "setup", "tops": {setup_player: dir}})
+
+func _launch_dict(player: String) -> Dictionary:
+	var s: Dictionary = setup[player]
+	var ang: float = deg_to_rad(s["angle_deg"])
+	return {
+		"player": player, "t": 0.0,
+		"x": SPAWN_R * cos(ang), "y": SPAWN_R * sin(ang),
+		"aim_deg": s["aim_deg"], "power_mm_s": s["power"],
+		"spin_rpm": s["spin_rpm"], "spin_dir": s["spin_dir"],
+	}
+
+func _request_preview() -> void:
+	_pending_action = "preview_" + setup_player
+	busy_label.text = "simulating your trajectory…"
+	busy_panel.visible = true
+	pipeline.request({
+		"mode": "preview",
+		"tops": {setup_player: pipeline.artifact_path("props_%s.json" % setup_player)},
+		"launches": [_launch_dict(setup_player)],
+		"t_max": 25.0,
+	})
+
+func _lock_in() -> void:
+	preview_line.clear()
+	if setup_player == "P1":
+		setup_player = "P2"
+		_refresh_setup_ui()
+	else:
+		_request_match()
+
+func _request_match() -> void:
+	state = State.SIMULATING
+	_pending_action = "match"
+	busy_label.text = "battle underway — Collider is simulating…"
+	_show_only(busy_panel)
+	pipeline.request({
+		"mode": "match",
+		"tops": {
+			"P1": pipeline.artifact_path("props_P1.json"),
+			"P2": pipeline.artifact_path("props_P2.json"),
+		},
+		"launches": [_launch_dict("P1"), _launch_dict("P2")],
+		"t_max": 600.0,
+	})
+
+func _on_pipeline_finished(ok: bool, error: String) -> void:
+	busy_panel.visible = false
+	if autopilot and _auto_stage in [1, 2]:
+		_autopilot_next(ok, error)
+		return
+	if autopilot and _auto_stage == 3 and ok:
+		_auto_stage = 4  # fall through to normal match handling below
+	if not ok:
+		_alert("Pipeline error:\n" + error)
+		if state == State.SIMULATING:
+			state = State.SETUP
+			_show_only(setup_panel)
+		return
+	if _pending_action.begins_with("setup_"):
+		var player := _pending_action.trim_prefix("setup_")
+		setup[player]["loaded"] = true
+		_refresh_setup_ui()
+	elif _pending_action.begins_with("preview_"):
+		var player := _pending_action.trim_prefix("preview_")
+		var traj: Variant = pipeline.read_json("preview_%s.json" % player)
+		if traj != null:
+			preview_line.show_trajectory(traj, PLAYER_COLORS[player], Callable(Arena, "bowl_height"))
+	elif _pending_action == "match":
+		var m: Variant = pipeline.read_json("match.json")
+		if m == null:
+			_alert("match.json missing")
+			return
+		match_data = m
+		_enter_battle()
+	_pending_action = ""
+
+func _alert(msg: String) -> void:
+	var dlg := AcceptDialog.new()
+	dlg.dialog_text = msg
+	ui.add_child(dlg)
+	dlg.popup_centered()
+
+func _show_stats(player: String) -> void:
+	var block: Variant = pipeline.read_json("stats_%s.json" % player)
+	if block == null:
+		return
+	var s: Dictionary = block["stats"]
+	_setup_widgets["stats"].text = "%s\nweight %.1fg · size %.1fmm\nstamina %.0f · attack %.0f · defense %.0f · balance %.0f" % [
+		str(block.get("name", "?")), float(s["weight_g"]), float(s["size_mm"]),
+		float(s["stamina"]), float(s["attack"]), float(s["defense"]), float(s["balance"])]
+
+# ======================================================================
+# Battle playback
+# ======================================================================
+func _enter_battle() -> void:
+	state = State.BATTLE
+	var traj: Dictionary = match_data["trajectory"]
+	playback.load_trajectory(traj)
+	playback.speed = 1.0
+	playback.paused = false
+	playback.seek(0.0)
+
+	for bid in bodies:
+		bodies[bid].queue_free()
+	bodies.clear()
+	var follow: Array = []
+	for bid in playback.body_ids():
+		var body := TopBody.new()
+		body.body_id = bid
+		add_child(body)
+		if not body.load_glb(pipeline.artifact_path("top_%s.glb" % bid)):
+			body.use_placeholder(PLAYER_COLORS.get(bid, Color.WHITE))
+		bodies[bid] = body
+		follow.append(body)
+	cam_rig.follow_nodes = follow
+	arena.add_collision_markers(playback.collisions)
+	preview_line.clear()  # setup preview never bleeds into the battle
+	_show_only(battle_hud)
+	cam_rig.jump_to(Vector3.ZERO, 260.0)
+	if autopilot:
+		cam_rig.follow_mode = 3  # midpoint, close — verifies pose/lean visually
+		cam_rig.dist = 130.0
+		playback.seek(max(0.0, playback.t_end - 12.0))  # exercise the endgame + result screen
+
+func _start_replay() -> void:
+	if match_data.is_empty():
+		return
+	_enter_battle()
+
+func _enter_result() -> void:
+	state = State.RESULT
+	var r: Dictionary = match_data["result"]
+	var tops: Dictionary = match_data.get("tops", {})
+	var banner: Label = _hud_widgets["banner"]
+	var detail: Label = _hud_widgets["detail"]
+	match str(r.get("result")):
+		"win":
+			var w := str(r["winner"])
+			banner.text = "%s WINS" % w
+			banner.add_theme_color_override("font_color", PLAYER_COLORS.get(w, Color.WHITE))
+			var cause := str(r.get("cause"))
+			var cause_txt: String = {"ring_out": "ring-out", "sleep_out": "sleep-out",
+					"topple": "topple"}.get(cause, cause)
+			detail.text = "%s (%s) defeats %s (%s) by %s at %.1fs%s" % [
+				w, str(tops.get(w, "?")), str(r.get("loser")),
+				str(tops.get(str(r.get("loser")), "?")), cause_txt,
+				float(r.get("t_end", 0.0)),
+				"  [tie-break]" if bool(r.get("tie_break", false)) else ""]
+		"draw":
+			banner.text = "DRAW"
+			detail.text = "simultaneous finish at %.1fs" % float(r.get("t_end", 0.0))
+		_:
+			banner.text = "NO RESULT"
+			detail.text = "match window elapsed with both tops still spinning"
+	result_panel.visible = true
+	battle_hud.visible = true
+
+func _process(delta: float) -> void:
+	if state != State.BATTLE and state != State.RESULT:
+		return
+	playback.advance(delta)
+	arena.update_markers(playback.t)
+	for bid in bodies:
+		var s: Dictionary = playback.sample(bid)
+		var body: TopBody = bodies[bid]
+		if s.is_empty():
+			body.visible = false
+			continue
+		body.visible = true
+		body.pose(float(s["x"]), float(s["y"]), float(s["spin"]), float(s["rot"]),
+				float(s["lean"]), float(s["lean_az"]), bool(s["alive"]), delta,
+				Callable(Arena, "bowl_height"))
+		if _hud_widgets.has(bid):
+			var rpm := absf(float(s["spin"])) * 60.0 / TAU
+			var status := "" if bool(s["alive"]) else "  ✕ OUT"
+			_hud_widgets[bid].text = "%s  %s  %.0f RPM%s" % [
+				bid, str(match_data.get("tops", {}).get(bid, "")), rpm, status]
+	_hud_widgets["time"].text = "t = %.2fs / %.1fs   speed %.2fx%s" % [
+		playback.t, playback.t_end, playback.speed,
+		"  ⏸" if playback.paused else ""]
+	_scrub_from_playback = true
+	_hud_widgets["slider"].set_value_no_signal(
+		playback.t / playback.t_end if playback.t_end > 0 else 0.0)
+	_scrub_from_playback = false
+	if state == State.BATTLE and playback.t >= playback.t_end and not result_panel.visible:
+		_enter_result()
+	if autopilot and state == State.RESULT:
+		_auto_result_frames += 1
+		if _auto_result_frames > 20:
+			var r: Dictionary = match_data["result"]
+			print("AUTOPILOT OK: %d collisions, result=%s winner=%s cause=%s t_end=%s" % [
+				playback.collisions.size(), str(r.get("result")), str(r.get("winner")),
+				str(r.get("cause")), str(r.get("t_end"))])
+			get_tree().quit(0)
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not (event is InputEventKey) or not event.pressed:
+		return
+	if state != State.BATTLE and state != State.RESULT:
+		return
+	var key := (event as InputEventKey).keycode
+	match key:
+		KEY_SPACE:
+			playback.paused = not playback.paused
+		KEY_1:
+			playback.speed = 0.1
+		KEY_2:
+			playback.speed = 0.5
+		KEY_3:
+			playback.speed = 1.0
+		KEY_4:
+			playback.speed = 2.0
+		KEY_LEFT:
+			playback.seek(playback.t - (2.0 if playback.speed >= 1.0 else 0.25))
+		KEY_RIGHT:
+			playback.seek(playback.t + (2.0 if playback.speed >= 1.0 else 0.25))
+		KEY_R:
+			result_panel.visible = false
+			_enter_battle()
+		KEY_N:
+			_jump_collision(true)
+		KEY_P:
+			_jump_collision(false)
+		KEY_F:
+			cam_rig.cycle_follow()
+		KEY_ESCAPE:
+			if state == State.BATTLE:
+				playback.seek(playback.t_end)
+
+## Frame the next/previous collision: rewind slightly before impact, slow to
+## 0.25x, move the camera close to the contact point.
+func _jump_collision(forward: bool) -> void:
+	var ev: Dictionary = playback.next_collision_after(playback.t) if forward \
+			else playback.prev_collision_before(playback.t)
+	if ev.is_empty():
+		return
+	var t_ev := float(ev["t"])
+	playback.seek(max(0.0, t_ev - 0.6))
+	playback.paused = false
+	playback.speed = 0.25
+	result_panel.visible = false
+	if state == State.RESULT:
+		state = State.BATTLE
+	var x := float(ev["x"])
+	var y := float(ev["y"])
+	cam_rig.jump_to(Vector3(x, Arena.bowl_height(sqrt(x * x + y * y)) + 10.0, y), 100.0)
