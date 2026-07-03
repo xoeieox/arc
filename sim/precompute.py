@@ -17,15 +17,179 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from analyze import analyze_folder, scan_folder, load_mesh
 
 
+def _ledge_top_z(mesh, nbins=16, frac=0.7):
+    """Top of a part's ledge/flange along the spin axis (model +z).
+
+    A driver bit is modeled as tip (narrow, bottom) -> ledge/flange (widest
+    band, where it seats against the part above) -> insertion shaft (narrow,
+    runs up into the part above). A ratchet is the same shape one layer up. The
+    ledge is the highest z-band whose max radius is still >= frac * the part's
+    overall max radius; everything above it is the shaft that belongs *inside*
+    the part above. Returns that ledge-top z.
+    """
+    import numpy as np
+    v = mesh.vertices
+    z = v[:, 2]
+    r = np.linalg.norm(v[:, :2], axis=1)
+    if z.max() <= z.min():
+        return float(z.max())
+    edges = np.linspace(z.min(), z.max(), nbins + 1)
+    prof = np.zeros(nbins)
+    for i in range(nbins):
+        sel = (z >= edges[i]) & (z <= edges[i + 1])
+        if sel.any():
+            prof[i] = r[sel].max()
+    rmax = prof.max()
+    if rmax <= 0:
+        return float(z.max())
+    wide = np.where(prof >= frac * rmax)[0]
+    if len(wide) == 0:
+        return float(z.max())
+    return float(edges[wide.max() + 1])
+
+
+def _align_spin_axis_to_z(mesh):
+    """Rotate a part upright so its spin axis is +Z (the corpus convention).
+
+    A symmetric part's inertia has two near-equal principal moments and one
+    distinct one; its spin (symmetry) axis is the eigenvector of the *distinct*
+    moment — the max for a disk/ratchet (oblate), the min for a driver shaft
+    (prolate). Picking max unconditionally would tip a tall bit onto its side,
+    so we choose whichever moment is the odd-one-out. Parts already within 30°
+    of +Z are left alone (no-op for the upright corpus); a part exported lying
+    on its edge (e.g. a ratchet whose disk face is in X-Z, axis along Y) is
+    rotated flat so it stacks as a thin disk not a tall tower. Render-only.
+    """
+    import numpy as np
+    try:
+        I = mesh.moment_inertia
+        w, V = np.linalg.eigh(I)     # ascending eigenvalues w0<=w1<=w2
+    except Exception:
+        return mesh
+    # odd-one-out: is the max (oblate/disk) or the min (prolate/rod) distinct?
+    axis = V[:, 2] if (w[2] - w[1]) >= (w[1] - w[0]) else V[:, 0]
+    n = np.linalg.norm(axis)
+    if n < 1e-9:
+        return mesh
+    axis = axis / n
+    if axis[2] < 0:
+        axis = -axis
+    if abs(axis[2]) > 0.866:      # within ~30° of +Z already
+        return mesh
+    z = np.array([0.0, 0.0, 1.0])
+    v = np.cross(axis, z)
+    s = np.linalg.norm(v)
+    c = float(np.dot(axis, z))
+    if s < 1e-9:
+        return mesh
+    vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    R = np.eye(3) + vx + vx @ vx * ((1 - c) / (s * s))
+    T = np.eye(4)
+    T[:3, :3] = R
+    mesh.apply_transform(T)
+    return mesh
+
+
+def _seat_ledge_below(mesh, anchor_bottom, global_top, anchor_xy):
+    """Seat a tip-shaped driver (bit) beneath an anchor along the spin axis.
+
+    Two constraints, take whichever inserts deeper so nothing protrudes:
+      (a) the bit's ledge/flange seats at the anchor's bottom face, and
+      (b) the bit's shaft top tucks at/under the *assembly* top (`global_top`,
+          the blade cluster top) — the shaft may rise through a ratchet into the
+          blade above, so the anti-protrusion limit is the blade top, not the
+          immediate anchor's top.
+    Also XY-centers the part onto the anchor's spin axis.
+    """
+    import numpy as np
+    ledge_top = _ledge_top_z(mesh)
+    part_top = float(mesh.vertices[:, 2].max())
+    part_xy = mesh.vertices[:, :2].mean(axis=0)
+    dz = min(anchor_bottom - ledge_top, global_top - part_top)
+    return np.array([anchor_xy[0] - part_xy[0], anchor_xy[1] - part_xy[1], dz])
+
+
+def _seat_top_below(mesh, anchor_bottom, anchor_xy, overlap=1.0):
+    """Seat a disk-shaped middle layer (ratchet) beneath an anchor: its top face
+    meets the anchor's bottom face (minus a small insertion `overlap` so they
+    interlock rather than float), XY-centered on the anchor's spin axis."""
+    import numpy as np
+    part_top = float(mesh.vertices[:, 2].max())
+    part_xy = mesh.vertices[:, :2].mean(axis=0)
+    dz = anchor_bottom - part_top + overlap
+    return np.array([anchor_xy[0] - part_xy[0], anchor_xy[1] - part_xy[1], dz])
+
+
+def _assemble_render_offsets(loaded):
+    """Render-only vertical assembly for the GLB (physics is NOT touched — this
+    only affects the render mesh Godot draws; analyze.py/precompute stats are
+    derived independently under the shared-origin invariant).
+
+    Corpus parts are each modeled tip-near-z=0 with the shaft running up above
+    their neighbours, so a raw union drops every part on the same floor. We
+    reseat the injected middle/bottom layers into the physical stack
+    (bit -> ratchet -> blade): the blade cluster is the anchor in its native
+    frame; the ratchet seats beneath it; the bit seats beneath the ratchet (or
+    directly beneath the blade when no ratchet is present). The blade parts
+    themselves stay in their shared frame untouched.
+
+    `loaded` is a list of (mesh, fname, role) with role in {bit,ratchet,blade}.
+    Returns a parallel list of (dx, dy, dz) translations.
+    """
+    import numpy as np
+
+    offsets = [np.zeros(3) for _ in loaded]
+    role_of = [role for _, _, role in loaded]
+    blade_idx = [i for i, r in enumerate(role_of) if r == "blade"]
+    ratchet_idx = [i for i, r in enumerate(role_of) if r == "ratchet"]
+    bit_idx = [i for i, r in enumerate(role_of) if r == "bit"]
+
+    # geometric fallback: if nothing is flagged a bit, a driver-like part is one
+    # that towers well above the rest and is narrow (a protruding shaft)
+    if not bit_idx and len(blade_idx) >= 2:
+        zmax = {i: loaded[i][0].vertices[:, 2].max() for i in blade_idx}
+        rmax = {i: np.linalg.norm(loaded[i][0].vertices[:, :2], axis=1).max() for i in blade_idx}
+        gmax_r = max(rmax.values())
+        for i in blade_idx:
+            others = [zmax[j] for j in blade_idx if j != i]
+            if others and zmax[i] > max(others) + 5.0 and rmax[i] < 0.5 * gmax_r:
+                bit_idx = [i]
+                blade_idx = [j for j in blade_idx if j != i]
+                break
+
+    if not blade_idx:
+        return offsets  # no blade cluster to anchor the stack
+
+    blade_v = np.concatenate([loaded[i][0].vertices for i in blade_idx])
+    global_top = float(blade_v[:, 2].max())
+    anchor_bottom = float(blade_v[:, 2].min())
+    anchor_xy = blade_v[:, :2].mean(axis=0)
+
+    # seat the ratchet (disk) top-to-bottom under the blade; it then anchors the bit
+    for i in ratchet_idx:
+        offsets[i] = _seat_top_below(loaded[i][0], anchor_bottom, anchor_xy)
+    if ratchet_idx:
+        rv = np.concatenate([loaded[i][0].vertices + offsets[i] for i in ratchet_idx])
+        anchor_bottom = float(rv[:, 2].min())
+        anchor_xy = rv[:, :2].mean(axis=0)
+
+    # seat the bit (driver) by its ledge under the current anchor (ratchet if present, else blade)
+    for i in bit_idx:
+        offsets[i] = _seat_ledge_below(loaded[i][0], anchor_bottom, global_top, anchor_xy)
+    return offsets
+
+
 def export_glb(folder, out_path):
     """Load the combo's STL parts and export one GLB with per-part materials
-    (steel = bright metallic, plastic = deterministic per-name color)."""
+    (steel = bright metallic, plastic = deterministic per-name color).
+    Parts are reseated into a physical stack for the render (see
+    _assemble_render_offsets) — this GLB is render-only and never feeds physics."""
     import trimesh
     import hashlib
     import colorsys
 
     parts = scan_folder(folder)
-    meshes = []
+    loaded = []  # (mesh, fname, role) with material already applied
     for path, fname, mat, density, is_bit in parts:
         mesh = load_mesh(path)
         if mesh is None:
@@ -41,9 +205,25 @@ def export_glb(folder, out_path):
         mesh.visual = trimesh.visual.TextureVisuals(
             material=trimesh.visual.material.PBRMaterial(
                 baseColorFactor=base, metallicFactor=metallic, roughnessFactor=rough))
-        meshes.append(mesh)
-    if not meshes:
+        # right any part exported lying on its edge so its spin axis is +Z
+        _align_spin_axis_to_z(mesh)
+        # stacking role: bit (bottom driver) / ratchet (middle) / blade (rest)
+        if is_bit:
+            role = "bit"
+        elif "ratchet" in fname.lower():
+            role = "ratchet"
+        else:
+            role = "blade"
+        loaded.append((mesh, fname, role))
+    if not loaded:
         raise ValueError(f"no loadable STL parts in {folder}")
+
+    offsets = _assemble_render_offsets(loaded)
+    meshes = []
+    for (mesh, _, _), off in zip(loaded, offsets):
+        if float(off[0]) or float(off[1]) or float(off[2]):
+            mesh.apply_translation(off)
+        meshes.append(mesh)
     trimesh.Scene(meshes).export(out_path)
     return out_path
 
