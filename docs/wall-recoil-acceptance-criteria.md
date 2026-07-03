@@ -47,7 +47,7 @@ discrete strike:
    outside `R_BOWL` pushing outward must FAIL.
 3. **Restitution bound** — outgoing radial speed <= incoming radial speed
    (e <= 1; no teleport / energy injection). Shares the criterion-1 self-test.
-4. **Ring-out reachable** — a hard approach (500 mm/s launch) still crosses
+4. **Ring-out reachable** — a hard approach (900 mm/s launch) still crosses
    `R_OUT` and dies `ring_out`.
 5. **No-op inside bowl** — a near-center body (needle tip, quiet launch, 30s)
    produces byte-identical trajectories under different `WALL_RESTITUTION`
@@ -61,3 +61,14 @@ CLIMB=300, SPIN_SCRUB=0.2, SCRUB_CAP=0.05)
 - Hard approach: ring_out at t=0.28s. No-op run: identical steps, max_r 10mm.
 - Drive gate + all four unit gates re-run green after the change
   (`sim/score_drive.py` RESULT: PASS including umbrella).
+
+## Changelog — 2026-07-03 (later): stadium-physics rescale
+
+With the stadium in the physics model (`docs/stadium-acceptance-criteria.md`)
+reaching the rim from center costs real climb energy (`G*z(R_BOWL)`, rim
+depth 18mm), so the gate's scenario launch speeds were rescaled — criteria
+semantics untouched: moderate strike 200 -> 600 mm/s (arrives in the same
+20-300 strike window), hard ring-out 500 -> 900 mm/s. K_WALL 100 -> 30 (the
+ledge's real gravity now does most of the containment). Re-landed numbers:
+strike v_r 234 -> 118 mm/s inward, KE 1225881 -> 309626 (75% lost), spin
+313.3 -> 309.0; hard approach ring_out at t=0.14s; no-op unchanged.

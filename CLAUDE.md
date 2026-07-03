@@ -130,8 +130,17 @@ first (`numpy`, `trimesh`, `matplotlib`).
    simulate.py frozen). Wall recoil LANDED 2026-07-03 (5/5 PASS, `sim/score_wall.py`):
    rim strikes recoil inelastically + scrub spin; ring-out preserved. Gates:
    `docs/drive-acceptance-criteria.md`, `docs/wall-recoil-acceptance-criteria.md`.
-   Keep pushing per `docs/playable-state-scope.md`; anything on that doc's out-of-scope
-   list needs a human check-in first.
+   Stadium physics LANDED 2026-07-03 (6/6 PASS, `sim/score_stadium.py`): the bowl is
+   IN the model — sloped dish under a real gravity vector (the same surface Arena.gd
+   renders); orbits, wall-riding, slope tilt and spiral-in emerge from dynamics, and
+   telemetry assertions are wired into the gate so "passes but looks dead" can't
+   recur (`docs/stadium-acceptance-criteria.md`; before/after numbers in
+   `docs/handoffs/2026-07-03-stadium-physics-landed-reply.md`). `sim/telemetry.py`
+   reads behavior tells (revolutions, parked fraction, radial occupancy, events) off
+   any trajectory headless. `combo.py build` now always yields a bit -> ratchet ->
+   blade stack: `--ratchet <stl>`, or a generated original standard ratchet when the
+   design lacks one. Keep pushing per `docs/playable-state-scope.md`; anything on
+   that doc's out-of-scope list needs a human check-in first.
 
 ---
 
@@ -190,7 +199,10 @@ sim/
   score_drive.py       # bit-tip drive gate (6 criteria + parked/free-energy/ceiling/
                        #  drive-off/swap self-tests; criterion 6 umbrellas the four above)
   score_wall.py        # wall recoil gate (5 criteria + energy-gain/pinned-slide self-tests)
-  params.py        # tunable constants (Unit 1 orbit + Unit 2 collision groups)
+  score_stadium.py     # stadium physics gate (6 criteria + pinned/free-energy/
+                       #  flat-dish/no-tilt self-tests; telemetry-backed)
+  telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy)
+  params.py        # tunable constants (Unit 1 orbit + collision + stadium groups)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
   project.godot

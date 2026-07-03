@@ -193,14 +193,17 @@ def decide_result(traj, r_out, spin_topple_rad):
 # Match runner — segments from an ordered launch log (replayable)
 # --------------------------------------------------------------------------
 def default_match_spec():
-    """Arc default 1v1: simultaneous launch at t=0, mirrored positions."""
+    """Arc default 1v1: simultaneous launch at t=0, mirrored positions.
+    Launch velocities are mostly tangential (clockwise, the direction the
+    tip-drive rolls for spin_dir=+1) with an inward bias — a real rip sends
+    the top circling the dish, not sliding straight at the middle."""
     return {
         "seed": 0,
         "t_max": 300.0,  # long enough for stamina losses to resolve naturally
         "launches": [
-            {"player": "P1", "t": 0.0, "x": -40.0, "y": 15.0, "vx": 140.0, "vy": -30.0,
+            {"player": "P1", "t": 0.0, "x": -45.0, "y": 15.0, "vx": 150.0, "vy": 420.0,
              "spin_rpm": 3000.0, "spin_dir": 1.0},
-            {"player": "P2", "t": 0.0, "x": 40.0, "y": -15.0, "vx": -140.0, "vy": 30.0,
+            {"player": "P2", "t": 0.0, "x": 45.0, "y": -15.0, "vx": -150.0, "vy": -420.0,
              "spin_rpm": 3000.0, "spin_dir": 1.0},
         ],
     }

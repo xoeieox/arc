@@ -74,3 +74,32 @@ K_TIP_DRIVE=4.0, K_TIP_DAMP=1.0, TIP_DRIVE_BIAS_RAD=0.25)
 - Tip triplet on the Reference A body: point 1.7 mm/s / 287s life;
   flat 41.4 mm/s / 50s; rubber 125.1 mm/s / 24s.
 - Collision gate crit-4 contour margin with the drive on: 53% (was 17%).
+
+## Changelog — 2026-07-03 (later): stadium-physics revision of the force law
+
+With the stadium in the physics model (`docs/stadium-acceptance-criteria.md`)
+the drive's job changed from "only source of sustained travel on a flat
+plane" to "sustains the gravity-curved orbit against rolling losses", and
+two force-law problems surfaced. Criteria semantics are untouched; the gate
+still passes 6/6.
+
+- **Coulomb-bounded, saturating force:** `a_cmd = K_TIP_DRIVE * mu_tip * G *
+  a_tip/(a_tip + TIP_SAT_MM)` (dimensionless K_TIP_DRIVE=0.12, TIP_SAT_MM=2).
+  The old `a_cmd ∝ a_tip^2 * m/I` gave a 4.3mm flat tip ~430 mm/s^2 of
+  sustained push — enough to catapult any top over the rim from a quiet
+  launch. Friction acceleration cannot exceed the cone and does not scale
+  with the square of contact size; m/I stays in the drain, where inertia
+  belongs.
+- **Throttle on TOTAL velocity:** the slip-fade now measures the whole
+  body's velocity along the roll direction, not the drive channel's own —
+  a tip that is already rolling (carried by gravity/knockback) pushes
+  nothing. Without this the drive re-aims its stored channel around the
+  orbit for free and pumps energy without bound.
+- Drive direction now derives from the outward radial azimuth directly
+  (emitted `lean_az` composes wobble with the new inward slope tilt, so it
+  no longer always points outward). `K_TIP_DAMP` 1.0 -> 0.3,
+  `TIP_DRIVE_BIAS_RAD` 0.25 -> 0.05: the dish now does the shaping the
+  flat-plane wander needed.
+- Re-landed numbers: sustained windows min 106 / max 177 mm/s; tip ordering
+  point/flat/rubber = 30/274/410 mm/s, lifetimes 289/50/24 s; t_half A=58.5s
+  B=50.3s; ceiling worst ratio 0.109; umbrella green.

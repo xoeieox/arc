@@ -45,16 +45,44 @@ MU_TIP_DEFAULT = 0.135       # default tip friction (calibration mid tier)
 K_TIP_TORQUE = 0.6           # drain gain (explore 0.3-1.0): t_half stays 10-90s
 K_DRAG_RESID = 1.5e-5        # residual quadratic drag in battle.py (was K_DRAG;
                              # the Coulomb term now carries most of the decay)
-K_TIP_DRIVE = 4.0            # drive gain (explore 2-8): capped by collision
-                             # gate crit-4 contour margin staying >15%
-K_TIP_DAMP = 1.0             # rolling-resistance damping on v_drv (1/s)
-TIP_DRIVE_BIAS_RAD = 0.25    # small outward bias -> ranging wander, not circles
+K_TIP_DRIVE = 0.12           # dimensionless drive gain (explore 0.05-0.2):
+                             # drive accel = K * mu_tip * G * a_tip/(a_tip+SAT),
+                             # Coulomb-bounded (<< mu*G). Sets cruise speed
+                             # against K_GRV_DAMP losses: too high and a top
+                             # pumps itself over the rim from a quiet launch
+TIP_SAT_MM = 2.0             # a_tip half-saturation (mm): tip-size effect on
+                             # drive force saturates instead of growing as
+                             # a_tip^2 (a 4mm flat is faster than a needle,
+                             # not 100x faster)
+K_TIP_DAMP = 0.3             # rolling-resistance damping on v_drv (1/s) — a
+                             # spinning tip glides (slip is spin-dominated)
+TIP_DRIVE_BIAS_RAD = 0.05    # small outward bias; the dish now does the
+                             # shaping that the old flat-plane wander needed
 
-# Bowl geometry
+# Stadium geometry (battle.py only; the SAME surface godot/Arena.gd renders:
+# bowl_height(r) = r^2/(2*R_DISH) inside R_BOWL, + ledge outside — keep
+# Arena.gd's constants in sync with these). Gravity acts as a real vector on
+# this surface: in-plane pull a_g = -G * z'/(1+z'^2) along e_r. Orbits,
+# wall-riding, spiral-in and slope tilt all emerge from it — no synthetic
+# center-pull (K_ORBIT_DAMP is now simulate.py/Unit-1-only).
 R_BOWL_MM = 80.0
-K_WALL = 100.0             # wall restoring accel (mm/s^2 per mm overshoot);
-                           # sized so a hard collision (~300mm/s knockback) can
-                           # climb the rim and ring-out (sqrt(K_WALL)*(R_OUT-R_BOWL))
+BOWL_WALL_SLOPE = 0.9      # dish slope AT the rim (42 deg wall)
+BOWL_PROFILE_EXP = 3.0     # z'(r) = SLOPE*(r/R_BOWL)^EXP: flat center pocket
+                           # steepening into the wall (rim depth = SLOPE*
+                           # R_BOWL/(EXP+1) = 18mm). Sets the orbit map: a top
+                           # circling at speed v settles where v^2/r = a_g(r)
+                           # — slow tops wander the pocket, fast tops ride
+                           # the wall, and spin decay walks them down it
+WALL_LEDGE_SLOPE = 0.15    # dish slope past R_BOWL (render's rim ledge)
+K_GRV_DAMP = 0.08          # rolling resistance on the stadium channel (1/s):
+                           # a spinning tip glides; radial surges settle over
+                           # a few orbits without eating the orbit itself
+K_SURF_TILT = 0.85         # fraction of surface-normal alignment in emitted
+                           # lean (gyro keeps a fast top a little more upright
+                           # than the local normal)
+K_WALL = 30.0              # wall-zone restoring accel (mm/s^2 per mm past
+                           # R_BOWL); the ledge's gravity now does most of the
+                           # containment, the spring is the ridge lip
 R_OUT_MM = 110.0           # arena boundary: center crossing = ring-out (Unit 3)
 
 # Wall strike (battle.py step 4; gate: sim/score_wall.py). A body CROSSING
@@ -77,8 +105,15 @@ MU_CONTACT = 0.25          # tangential contact friction coefficient
 LAMBDA_REG_MM_S = 5.0      # slip-velocity regularizer (brief §6: no v=0 blowup)
 K_STEAL = 0.6              # gear-mesh spin-steal rate (1/s, faster->slower)
 K_STEAL_EFF = 0.8          # receiver efficiency of stolen angular momentum
-BETA_DEPEN = 0.4           # positional de-penetration factor per substep
-K_IMP_DAMP = 1.5           # impulse-velocity floor-friction decay (1/s)
+BETA_DEPEN = 0.7           # positional de-penetration factor per substep
+                           # (raised with the stadium model: downhill
+                           # approaches collide harder, so overlap must
+                           # resolve in fewer substeps)
+K_IMP_DAMP = 0.5           # impulse-velocity floor-friction decay (1/s) —
+                           # lowered with the stadium model: a spinning top
+                           # glides (tip slip is spin-dominated), and the dish
+                           # now recovers knockback via gravity instead of
+                           # velocity decay doing all the work
 DT_SUB = 0.004             # collision substep (s); DT/DT_SUB substeps per emit
 
 # Simulation

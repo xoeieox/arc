@@ -15,13 +15,22 @@ off-axis validation rejects bad assemblies loudly, which is the acceptable
 
 Usage:
     python sim/combo.py scan   [--corpus "Community Designs"]
-    python sim/combo.py list   [--bits] [--blades]
+    python sim/combo.py list   [--bits] [--blades] [--ratchets]
     python sim/combo.py build --blade <design-or-Blade-folder> --bit <bit .stl>
-                              --name MyCombo [--out-root runtime/combos]
+                              [--ratchet <ratchet .stl>] --name MyCombo
+                              [--out-root runtime/combos]
 
 `build` output is a normal combo folder — the whole existing pipeline
 (precompute, stats, GLB export, matches, the Godot folder picker) consumes it
 with no special cases.
+
+Every built combo gets a ratchet middle layer: pass --ratchet to use a real
+part, or omit it and (when the blade set doesn't already contain one) a
+generated STANDARD ratchet is dropped in — an original procedural 6-lobed
+annulus (no third-party geometry, so it can ship), placed in the corpus's
+native z-band and named so the render stacker seats it bit -> ratchet ->
+blade. Same contract as tip defaults for a missing bit: documented default,
+never silently nothing.
 """
 import sys
 import os
@@ -61,17 +70,29 @@ def _stl_meta(path):
 
 
 def scan(corpus_root):
-    """Walk the corpus for designs with Models/{Blade,Bit} component folders
-    plus flat integrated designs; write runtime/part_catalog.json."""
+    """Walk the corpus for designs with Models/{Blade,Bit,Ratchet} component
+    folders plus flat integrated designs; ratchet-named loose STLs anywhere in
+    a design folder are cataloged too. Writes runtime/part_catalog.json."""
     from analyze import infer_bit_tip
 
     designs = []
     for root, dirs, files in os.walk(corpus_root):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        entry = {"name": os.path.basename(root), "path": root,
+                 "blades": [], "bits": [], "ratchets": []}
+        # ratchet-named loose STLs at any design root (corpus convention is
+        # loose, not Models/Ratchet — e.g. "... ratchet hooks.stl")
+        for f in sorted(files):
+            if f.lower().endswith(".stl") and "ratchet" in f.lower():
+                p = os.path.join(root, f)
+                meta = _stl_meta(p)
+                meta.update({"file": p})
+                entry["ratchets"].append(meta)
         models = os.path.join(root, "Models")
         if not os.path.isdir(models):
+            if entry["ratchets"]:
+                designs.append(entry)
             continue
-        entry = {"name": os.path.basename(root), "path": root, "blades": [], "bits": []}
         for sub in sorted(os.listdir(models)):
             subp = os.path.join(models, sub)
             if not os.path.isdir(subp):
@@ -90,7 +111,13 @@ def scan(corpus_root):
                     meta = _stl_meta(p)
                     meta.update({"file": p, "tip": infer_bit_tip(f)})
                     entry["bits"].append(meta)
-        if entry["blades"] or entry["bits"]:
+            elif kind == "ratchet":
+                for f in stls:
+                    p = os.path.join(subp, f)
+                    meta = _stl_meta(p)
+                    meta.update({"file": p})
+                    entry["ratchets"].append(meta)
+        if entry["blades"] or entry["bits"] or entry["ratchets"]:
             designs.append(entry)
         # loose bit collections (e.g. "Random Bit Designs") have Bit dirs at
         # odd depths — the walk above catches Models/ layouts; catch bare dirs
@@ -114,7 +141,7 @@ def load_catalog():
         return json.load(f)
 
 
-def list_parts(show_bits, show_blades):
+def list_parts(show_bits, show_blades, show_ratchets=False):
     cat = load_catalog()
     for d in cat["designs"]:
         lines = []
@@ -125,16 +152,61 @@ def list_parts(show_bits, show_blades):
             for b in d["bits"]:
                 lines.append(f"    bit: {os.path.basename(b['file']):28s} tip={b['tip']:8s} "
                              f"z=[{b['z_min']},{b['z_max']}] r={b['r_max']}")
+        if show_ratchets and d.get("ratchets"):
+            for r in d["ratchets"]:
+                lines.append(f"    ratchet: {os.path.basename(r['file']):24s} "
+                             f"z=[{r['z_min']},{r['z_max']}] r={r['r_max']}")
         if lines:
             print(f"{d['name']}")
             for l in lines:
                 print(l)
 
 
-def build(blade_src, bit_src, name, out_root):
-    """Union the chosen blade parts + bit into a fresh combo folder, then
-    validate through the standard loader (off-axis/finite checks) and report
-    props + stats. Incompatible pairings fail loudly."""
+def make_standard_ratchet(out_path):
+    """Generate the STANDARD ratchet mesh: an original procedural 6-lobed
+    annulus (nothing derived from any third-party part, so it is safe to
+    generate anywhere). Sized to the corpus's native frame: outer radius
+    ~12.5mm with gentle lobes, 4.5mm bore for the bit shaft, 8mm tall in the
+    z=[-4,4] band real corpus ratchets occupy. Deterministic: same mesh every
+    time."""
+    import numpy as np
+    import trimesh
+
+    n = 96
+    theta = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    r_out = 12.5 * (1.0 + 0.08 * np.cos(6.0 * theta))  # 6 ratchet lobes
+    r_in = np.full(n, 4.5)
+    z_lo, z_hi = -4.0, 4.0
+
+    def ring(radii, z):
+        return np.column_stack([radii * np.cos(theta), radii * np.sin(theta),
+                                np.full(n, z)])
+
+    # vertex layout: 4 rings of n (outer-bottom, outer-top, inner-bottom, inner-top)
+    verts = np.concatenate([ring(r_out, z_lo), ring(r_out, z_hi),
+                            ring(r_in, z_lo), ring(r_in, z_hi)])
+    OB, OT, IB, IT = 0, n, 2 * n, 3 * n
+    faces = []
+    for i in range(n):
+        j = (i + 1) % n
+        faces += [[OB + i, OB + j, OT + j], [OB + i, OT + j, OT + i]]  # outer wall
+        faces += [[IB + i, IT + j, IB + j], [IB + i, IT + i, IT + j]]  # inner wall
+        faces += [[OT + i, OT + j, IT + j], [OT + i, IT + j, IT + i]]  # top face
+        faces += [[OB + i, IB + j, OB + j], [OB + i, IB + i, IB + j]]  # bottom face
+    mesh = trimesh.Trimesh(vertices=verts, faces=np.array(faces), process=True)
+    if not mesh.is_watertight:
+        raise RuntimeError("standard ratchet generation produced a leaky mesh")
+    mesh.export(out_path)
+    return out_path
+
+
+def build(blade_src, bit_src, name, out_root, ratchet_src=None):
+    """Union the chosen blade parts + ratchet + bit into a fresh combo folder,
+    then validate through the standard loader (off-axis/finite checks) and
+    report props + stats. Incompatible pairings fail loudly. When neither the
+    blade set nor --ratchet supplies a ratchet, the generated STANDARD ratchet
+    is inserted as the middle layer so every assembled stack (and its render)
+    is bit -> ratchet -> blade."""
     match_mod = _load("match")
     stats_mod = _load("stats")
 
@@ -154,6 +226,12 @@ def build(blade_src, bit_src, name, out_root):
         print(f"ERROR: bit source must be a .stl file: {bit_src}", file=sys.stderr)
         sys.exit(1)
 
+    if ratchet_src is not None and not (os.path.isfile(ratchet_src)
+                                        and ratchet_src.lower().endswith(".stl")):
+        print(f"ERROR: ratchet source must be a .stl file: {ratchet_src}",
+              file=sys.stderr)
+        sys.exit(1)
+
     out_dir = os.path.join(out_root, name)
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
@@ -165,6 +243,24 @@ def build(blade_src, bit_src, name, out_root):
     if "bit" not in bit_name.lower():
         bit_name = "bit_" + bit_name
     shutil.copy2(bit_src, os.path.join(out_dir, bit_name))
+
+    # ratchet middle layer: an explicit part, or the generated standard one
+    # when the blade set doesn't already include a ratchet-role part (the
+    # render stacker keys the role off 'ratchet' in the filename)
+    has_ratchet = any("ratchet" in f.lower() for f in blade_stls)
+    if ratchet_src is not None:
+        r_name = os.path.basename(ratchet_src)
+        if "ratchet" not in r_name.lower():
+            r_name = "ratchet_" + r_name
+        if "bit" in r_name.lower():  # never let a ratchet read as the bit
+            r_name = r_name.replace("bit", "rt")
+        shutil.copy2(ratchet_src, os.path.join(out_dir, r_name))
+        ratchet_note = f"ratchet: {r_name}"
+    elif not has_ratchet:
+        make_standard_ratchet(os.path.join(out_dir, "ratchet_standard.stl"))
+        ratchet_note = "ratchet: ratchet_standard.stl (generated default)"
+    else:
+        ratchet_note = "ratchet: from blade set"
 
     # validate through the standard BYO loader — same rejection path a match uses
     try:
@@ -188,7 +284,7 @@ def build(blade_src, bit_src, name, out_root):
               f"this pairing may not sit cleanly on its tip")
 
     block = stats_mod.compute_stats(props)
-    print(f"built combo -> {out_dir}")
+    print(f"built combo -> {out_dir}  ({ratchet_note})")
     print(stats_mod.render_panel(block))
     return out_dir
 
@@ -201,9 +297,13 @@ def main():
     p_list = sub.add_parser("list")
     p_list.add_argument("--bits", action="store_true")
     p_list.add_argument("--blades", action="store_true")
+    p_list.add_argument("--ratchets", action="store_true")
     p_build = sub.add_parser("build")
     p_build.add_argument("--blade", required=True)
     p_build.add_argument("--bit", required=True)
+    p_build.add_argument("--ratchet", default=None,
+                         help="ratchet .stl; omitted -> generated standard "
+                              "ratchet when the blade set has none")
     p_build.add_argument("--name", required=True)
     p_build.add_argument("--out-root", default=os.path.join(REPO, "runtime", "combos"))
     args = parser.parse_args()
@@ -211,11 +311,12 @@ def main():
     if args.cmd == "scan":
         scan(args.corpus)
     elif args.cmd == "list":
-        show_bits = args.bits or not args.blades
-        show_blades = args.blades or not args.bits
-        list_parts(show_bits, show_blades)
+        any_flag = args.bits or args.blades or args.ratchets
+        list_parts(args.bits or not any_flag, args.blades or not any_flag,
+                   args.ratchets or not any_flag)
     elif args.cmd == "build":
-        build(args.blade, args.bit, args.name, args.out_root)
+        build(args.blade, args.bit, args.name, args.out_root,
+              ratchet_src=args.ratchet)
 
 
 if __name__ == "__main__":

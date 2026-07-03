@@ -200,14 +200,16 @@ def score(props_path, params_path):
     with open(props_path) as f:
         props = json.load(f)
 
-    # moderate approach -> strike (arrives at the wall well inside the
-    # strike window after launch-impulse decay)
+    # moderate approach -> strike (arrives at the wall inside the strike
+    # window after paying the dish-climb energy cost — with the stadium in
+    # the physics model, reaching the rim from center costs G*z(R_BOWL),
+    # so launch speeds are physics-rescaled vs the flat-plane era)
     strike_traj = run(props, clone_params(params),
-                      {"x": 0.0, "y": 0.0, "vx": 200.0, "spin_rpm": 3000.0},
+                      {"x": 0.0, "y": 0.0, "vx": 600.0, "spin_rpm": 3000.0},
                       t_max=10.0)
     # hard approach -> must still ring out
     hard_traj = run(props, clone_params(params),
-                    {"x": 0.0, "y": 0.0, "vx": 500.0, "spin_rpm": 3000.0},
+                    {"x": 0.0, "y": 0.0, "vx": 900.0, "spin_rpm": 3000.0},
                     t_max=10.0)
     # near-center needle: must never engage the wall model
     quiet = dict(x=10.0, y=0.0, spin_rpm=3000.0)

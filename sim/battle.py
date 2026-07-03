@@ -1,9 +1,19 @@
 """sim/battle.py — multi-body battle simulation (Unit 2+)
 
-Two (or more) tops sharing one arena. Each body follows the validated Unit 1
-single-top dynamics expressed as a velocity field (identical solo behavior),
-plus an additive impulse-velocity component that collisions push on and floor
-friction decays. Contact uses the per-angle r_env contour, not a circle.
+Two (or more) tops sharing one arena. The stadium is IN the physics model:
+the bowl is a paraboloid dish z(r) = r^2 / (2*R_DISH_MM) under a real gravity
+vector (the same surface the Godot Arena renders), so orbital motion emerges
+from dynamics — tangential speed (launch + tip drive) curved by the dish's
+inward pull — instead of a synthetic center-pull velocity field. A top rides
+high while its spin (via the tip-drive rolling ceiling) can hold speed, and
+spirals into the center pocket as it decays. Riding the slope also tilts the
+top: emitted lean composes the wobble with surface-normal alignment.
+
+Per-body velocity is three additive channels, each owned by one force:
+  v_imp — collision knockback / wall reflections; floor friction decays it
+  v_drv — bit-tip Coulomb drive (rolling ceiling |v_drv| <= |spin|*a_tip)
+  v_grv — stadium channel: gravity-slope pull along -e_r, rolling resistance
+Contact uses the per-angle r_env contour, not a circle.
 
 Trajectory schema v2 (design brief §5): every step carries a body_id, output is
 a seeded segment (not "starts at rest at t=0"), lean azimuth is emitted, and
@@ -62,6 +72,8 @@ class Body:
                             or _param(params, "MU_TIP_DEFAULT", 0.135))
         self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
         self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
+        self.vx_grv = 0.0   # stadium channel: gravity-slope pull on the dish
+        self.vy_grv = 0.0
         self.in_wall_zone = False  # last-substep wall contact (strike = crossing in)
 
         r_env = r_env_override if r_env_override is not None else props.get("r_env")
@@ -101,11 +113,39 @@ class Body:
         return (self.r_env[(i + 1) % self.n_env] - self.r_env[(i - 1) % self.n_env]) / (2.0 * dtheta)
 
 
-def _field_velocity(b, t, params):
-    """Unit 1 polar dynamics as a Cartesian velocity field for body b."""
-    K_PREC = params.K_PREC
-    K_PREC_ANG = params.K_PREC_ANG
-    K_ORBIT_DAMP = _param(params, "K_ORBIT_DAMP", 0.005)
+def dish_slope(r, params):
+    """dz/dr of the stadium surface at radius r: a flat-centered dish that
+    steepens into the outer wall, z'(r) = TAN * (r/R_BOWL)^EXP inside R_BOWL
+    (the identical surface Arena.gd renders), then the gentler exit ledge out
+    to R_OUT. Flat middle -> slow tops wander the pocket; steep wall -> fast
+    tops ride it over a wide speed range; the rim's slope drop is the exit
+    ramp a genuinely over-speed top escapes over (ring-out)."""
+    R_BOWL = params.R_BOWL_MM
+    if r <= R_BOWL:
+        return (_param(params, "BOWL_WALL_SLOPE", 0.9)
+                * (r / R_BOWL) ** _param(params, "BOWL_PROFILE_EXP", 3.0))
+    return _param(params, "WALL_LEDGE_SLOPE", 0.15)
+
+
+def dish_height(r, params):
+    """z(r) of the stadium surface (integral of dish_slope; PE reference)."""
+    R_BOWL = params.R_BOWL_MM
+    tan_w = _param(params, "BOWL_WALL_SLOPE", 0.9)
+    p = _param(params, "BOWL_PROFILE_EXP", 3.0)
+    z_rim = tan_w * R_BOWL / (p + 1.0)
+    if r <= R_BOWL:
+        return z_rim * (r / R_BOWL) ** (p + 1.0)
+    return z_rim + (r - R_BOWL) * _param(params, "WALL_LEDGE_SLOPE", 0.15)
+
+
+def _update_lean(b, t, params):
+    """Wobble (same growth law as simulate.py) composed with slope tilt:
+    a top riding the dish partially aligns its axis with the local surface
+    normal (tilted toward the center), scaled by K_SURF_TILT — the render's
+    'tilt because the bit rides a sloped bowl'. The wobble oscillation leans
+    outward, the slope term inward; the emitted lean is their vector sum on
+    the radial axis. b.lean feeds the tip contact lever a_tip, so slope tilt
+    also (correctly) costs spin through the Coulomb drain."""
     K_WOBBLE = params.K_WOBBLE
     LEAN_0_RAD = params.LEAN_0_RAD
     WOBBLE_FREQ_HZ = params.WOBBLE_FREQ_HZ
@@ -113,28 +153,16 @@ def _field_velocity(b, t, params):
     r = math.hypot(b.x, b.y)
     spin_abs = abs(b.spin)
 
-    # Wobble amplitude grows as spin decays (same law as simulate.py)
     wobble_amp = LEAN_0_RAD + K_WOBBLE * max(0.0, 1.0 - spin_abs / b.spin_0) ** 2
-    lean = wobble_amp * abs(math.sin(2.0 * math.pi * WOBBLE_FREQ_HZ * (t - b.t_birth) + b.wobble_phase))
-    b.lean = lean
+    wob = wobble_amp * abs(math.sin(2.0 * math.pi * WOBBLE_FREQ_HZ * (t - b.t_birth) + b.wobble_phase))
     b.wobble_amp = wobble_amp
 
-    if r > 1e-9:
-        e_rx, e_ry = b.x / r, b.y / r
-    else:
-        e_rx, e_ry = 1.0, 0.0
-    # tangential direction follows spin sense (precession sweeps with the spin)
-    s = 1.0 if b.spin >= 0 else -1.0
-    e_tx, e_ty = -e_ry * s, e_rx * s
-
-    v_rad = K_PREC * lean / b.i_f - K_ORBIT_DAMP * r
-    omega = K_PREC_ANG * lean / (b.i_f * max(spin_abs, 1.0))
-    v_tan = omega * r
-
-    # lean azimuth: a precessing top leans outward-of-turn; use radial direction
-    b.lean_az = math.atan2(e_ry, e_rx)
-
-    return v_rad * e_rx + v_tan * e_tx, v_rad * e_ry + v_tan * e_ty
+    tilt = _param(params, "K_SURF_TILT", 0.85) * math.atan(dish_slope(r, params))
+    net = wob - tilt   # radial axis: + leans outward, - leans inward
+    b.lean = abs(net)
+    az_out = math.atan2(b.y, b.x) if r > 1e-9 else 0.0
+    b.lean_az = az_out if net >= 0.0 else (az_out + math.pi) % (2.0 * math.pi)
+    return az_out
 
 
 def _resolve_contact(b1, b2, t, params, events, contact_budget):
@@ -279,6 +307,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     contact_budget = {}
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
     drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
+    grv_decay = math.exp(-_param(params, "K_GRV_DAMP", 0.35) * dt_sub)
 
     def a_tip_of(b):
         """Effective contact lever [mm]: a flat rides its rim at any lean; a
@@ -293,16 +322,16 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
 
         # emit
         for b in active:
-            vfx, vfy = (0.0, 0.0)
             if b.alive:
-                vfx, vfy = _field_velocity(b, t, params)
+                _update_lean(b, t, params)
             steps.append({
                 "t": round(t, 4),
                 "body_id": b.id,
                 "x": round(b.x, 4), "y": round(b.y, 4),
-                "vx": round(vfx + b.vx_imp + b.vx_drv, 4),
-                "vy": round(vfy + b.vy_imp + b.vy_drv, 4),
+                "vx": round(b.vx_imp + b.vx_drv + b.vx_grv, 4),
+                "vy": round(b.vy_imp + b.vy_drv + b.vy_grv, 4),
                 "vdx": round(b.vx_drv, 4), "vdy": round(b.vy_drv, 4),
+                "vgx": round(b.vx_grv, 4), "vgy": round(b.vy_grv, 4),
                 "spin": round(b.spin, 4),
                 "rot": round(b.rot % (2.0 * math.pi), 5),
                 "lean": round(b.lean, 6),
@@ -325,26 +354,40 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                        + math.copysign(alpha_tip, b.spin)) * dt_sub
                 b.spin = 0.0 if abs(dsp) >= abs(b.spin) else b.spin - dsp
 
-                # 2. velocity field (updates lean/lean_az for this substep)
-                vfx, vfy = _field_velocity(b, t, params)
+                # 2. lean update (wobble + slope tilt) for this substep;
+                #    az_out is the outward radial azimuth at b's position
+                az_out = _update_lean(b, t, params)
 
                 # 2b. bit-tip drive: friction at the contact point (offset
-                #     a_tip from the axis) opposes tip slip omega x r — it
-                #     accelerates the top along s*(sin psi, -cos psi) with a
-                #     small outward bias, fading to zero at the rolling
-                #     ceiling |v_drv| = |spin|*a_tip (pure rolling: no slip,
-                #     no force). This is what keeps a healthy top travelling
-                #     for its whole life instead of parking after launch.
+                #     a_tip from the axis, on the down-slope side) opposes
+                #     tip slip omega x r — the tip rolls on the dish, driving
+                #     the top tangentially (s*(sin az, -cos az): CW travel
+                #     for CCW spin) with a small outward bias, fading to zero
+                #     at the rolling ceiling |v_drv| = |spin|*a_tip (pure
+                #     rolling: no slip, no force). This is what keeps a
+                #     healthy top travelling instead of parking after launch.
+                # Coulomb-bounded drive accel: friction acceleration is
+                # mu*G scaled by a saturating contact-geometry factor
+                # (a_tip/(a_tip+SAT) < 1) — bigger/grippier tips push harder,
+                # but never quadratically (a 4mm flat must not catapult the
+                # top over the rim), and force never exceeds the friction
+                # cone. Mass cancels in friction accel; m/I stays in the
+                # DRAIN, where inertia belongs.
                 a_tip = a_tip_of(b)
-                a_cmd = K_TIP_DRIVE * (b.mu_tip * b.mass * G * a_tip / b.I_spin) * a_tip
+                sat = a_tip / (a_tip + _param(params, "TIP_SAT_MM", 2.0))
+                a_cmd = K_TIP_DRIVE * b.mu_tip * G * sat
                 s = 1.0 if b.spin >= 0 else -1.0
-                psi = b.lean_az
-                edx, edy = s * math.sin(psi), -s * math.cos(psi)
+                edx, edy = s * math.sin(az_out), -s * math.cos(az_out)
                 cb, sbi = math.cos(TIP_BIAS), math.sin(TIP_BIAS)
-                ex = cb * edx + sbi * math.cos(psi)
-                ey = cb * edy + sbi * math.sin(psi)
+                ex = cb * edx + sbi * math.cos(az_out)
+                ey = cb * edy + sbi * math.sin(az_out)
                 v_roll = abs(b.spin) * a_tip
-                v_d = b.vx_drv * ex + b.vy_drv * ey
+                # throttle on the TOTAL velocity along the roll direction:
+                # when the top already travels at rolling speed the contact
+                # point isn't slipping and the tip pushes nothing (otherwise
+                # gravity-carried speed would let the drive pump forever)
+                v_d = ((b.vx_imp + b.vx_drv + b.vx_grv) * ex
+                       + (b.vy_imp + b.vy_drv + b.vy_grv) * ey)
                 a_eff = a_cmd * min(max(1.0 - v_d / max(v_roll, 1e-9), 0.0), 1.0)
                 b.vx_drv = (b.vx_drv + a_eff * ex * dt_sub) * drv_decay
                 b.vy_drv = (b.vy_drv + a_eff * ey * dt_sub) * drv_decay
@@ -354,9 +397,27 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                     b.vx_drv *= scale
                     b.vy_drv *= scale
 
-                # 2c. all three channels -> position
-                b.x += (vfx + b.vx_imp + b.vx_drv) * dt_sub
-                b.y += (vfy + b.vy_imp + b.vy_drv) * dt_sub
+                # 2c. stadium: gravity's in-plane pull on the dish surface,
+                #     a_g = -G * z'/(1+z'^2) along e_r (the horizontal
+                #     projection of the along-slope component — correct on
+                #     the steep outer dish, ~ -G*z' when shallow). This is
+                #     what curves tangential speed into an orbit: a body
+                #     circling where v_tan^2/r = a_g stays; faster rides
+                #     higher, and as spin (via the rolling ceiling) decays
+                #     it spirals into the center pocket. Rolling resistance
+                #     damps the channel so radial surges settle.
+                r = math.hypot(b.x, b.y)
+                if r > 1e-9:
+                    zp = dish_slope(r, params)
+                    a_g = -G * zp / (1.0 + zp * zp)
+                    b.vx_grv += a_g * (b.x / r) * dt_sub
+                    b.vy_grv += a_g * (b.y / r) * dt_sub
+                b.vx_grv *= grv_decay
+                b.vy_grv *= grv_decay
+
+                # 2d. all three channels -> position
+                b.x += (b.vx_imp + b.vx_drv + b.vx_grv) * dt_sub
+                b.y += (b.vy_imp + b.vy_drv + b.vy_grv) * dt_sub
 
                 # 3. impulse velocity decays (floor friction)
                 b.vx_imp *= imp_decay
@@ -376,18 +437,22 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 R_OUT = _param(params, "R_OUT_MM", 110.0)
                 if R_BOWL < r <= R_OUT:
                     e_rx, e_ry = b.x / r, b.y / r
-                    v_r = ((b.vx_imp + b.vx_drv) * e_rx
-                           + (b.vy_imp + b.vy_drv) * e_ry)
+                    v_r = ((b.vx_imp + b.vx_drv + b.vx_grv) * e_rx
+                           + (b.vy_imp + b.vy_drv + b.vy_grv) * e_ry)
                     W_E = _param(params, "WALL_RESTITUTION", 0.45)
                     if (not b.in_wall_zone
                             and _param(params, "WALL_STRIKE_MIN_MM_S", 20.0)
                             <= v_r <= _param(params, "WALL_CLIMB_MM_S", 300.0)):
-                        # strike: drive's radial part dies against the wall;
-                        # the reflected radial momentum rides the impulse
-                        # channel (combined radial velocity -> -e * v_r)
+                        # strike: the drive's and stadium channel's radial
+                        # parts die against the wall; the reflected radial
+                        # momentum rides the impulse channel (combined
+                        # radial velocity -> -e * v_r)
                         vdr = b.vx_drv * e_rx + b.vy_drv * e_ry
                         b.vx_drv -= vdr * e_rx
                         b.vy_drv -= vdr * e_ry
+                        vgr = b.vx_grv * e_rx + b.vy_grv * e_ry
+                        b.vx_grv -= vgr * e_rx
+                        b.vy_grv -= vgr * e_ry
                         vir = b.vx_imp * e_rx + b.vy_imp * e_ry
                         b.vx_imp += (-W_E * v_r - vir) * e_rx
                         b.vy_imp += (-W_E * v_r - vir) * e_ry
@@ -446,7 +511,10 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         "schema": 2,
         "t_start": t_start,
         "dt": DT,
-        "arena": {"R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0)},
+        "arena": {"R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0),
+                  "bowl_wall_slope": _param(params, "BOWL_WALL_SLOPE", 0.9),
+                  "bowl_profile_exp": _param(params, "BOWL_PROFILE_EXP", 3.0),
+                  "wall_ledge_slope": _param(params, "WALL_LEDGE_SLOPE", 0.15)},
         "bodies": {
             b.id: {
                 "name": b.props.get("name", b.id),
@@ -486,13 +554,16 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
 
 
 def default_scenario():
-    """Head-on approach: two tops launched at opposite sides, pushed inward."""
+    """Head-on approach: two tops launched at opposite sides, pushed inward.
+    (160 mm/s launch: with the stadium in the model the dish accelerates the
+    approach downhill, so the canonical collision lands mid-pocket at a
+    realistic closing speed.)"""
     return {
         "t_max": 20.0,
         "launches": [
-            {"id": "A", "t": 0.0, "x": -40.0, "y": 0.0, "vx": 120.0, "vy": 0.0,
+            {"id": "A", "t": 0.0, "x": -40.0, "y": 0.0, "vx": 160.0, "vy": 0.0,
              "spin_rpm": 3000.0, "spin_dir": 1.0},
-            {"id": "B", "t": 0.0, "x": 40.0, "y": 0.0, "vx": -120.0, "vy": 0.0,
+            {"id": "B", "t": 0.0, "x": 40.0, "y": 0.0, "vx": -160.0, "vy": 0.0,
              "spin_rpm": 2400.0, "spin_dir": 1.0},
         ],
     }
