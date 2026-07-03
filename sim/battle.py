@@ -62,6 +62,7 @@ class Body:
                             or _param(params, "MU_TIP_DEFAULT", 0.135))
         self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
         self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
+        self.in_wall_zone = False  # last-substep wall contact (strike = crossing in)
 
         r_env = r_env_override if r_env_override is not None else props.get("r_env")
         if not r_env:
@@ -274,6 +275,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
 
     steps = []
     events = []
+    wall_strikes = []
     contact_budget = {}
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
     drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
@@ -360,20 +362,65 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 b.vx_imp *= imp_decay
                 b.vy_imp *= imp_decay
 
-                # 4. soft bowl wall (restoring accel — knockback CAN overcome it).
-                #    Applies only inside R_OUT: past the arena boundary the body
-                #    has left the bowl and must not be shoved back in.
+                # 4. bowl wall. A body CROSSING into the wall zone with real
+                #    outward speed takes an inelastic radial reflection
+                #    (recoil: energy lost, direction reversed) + a budgeted
+                #    spin scrub — a hard rim strike is no longer a lossless
+                #    slide. Slow contact rests on the soft spring (rolling
+                #    along the ridge), and hits above WALL_CLIMB skip the
+                #    reflection so knockback can still climb the rim and
+                #    ring-out (Unit 3 semantics unchanged). Applies only
+                #    inside R_OUT: past the arena boundary the body has left
+                #    the bowl and must not be shoved back in.
                 r = math.hypot(b.x, b.y)
                 R_OUT = _param(params, "R_OUT_MM", 110.0)
                 if R_BOWL < r <= R_OUT:
-                    a_wall = K_WALL * (r - R_BOWL)
-                    b.vx_imp -= a_wall * (b.x / r) * dt_sub
-                    b.vy_imp -= a_wall * (b.y / r) * dt_sub
+                    e_rx, e_ry = b.x / r, b.y / r
+                    v_r = ((b.vx_imp + b.vx_drv) * e_rx
+                           + (b.vy_imp + b.vy_drv) * e_ry)
+                    W_E = _param(params, "WALL_RESTITUTION", 0.45)
+                    if (not b.in_wall_zone
+                            and _param(params, "WALL_STRIKE_MIN_MM_S", 20.0)
+                            <= v_r <= _param(params, "WALL_CLIMB_MM_S", 300.0)):
+                        # strike: drive's radial part dies against the wall;
+                        # the reflected radial momentum rides the impulse
+                        # channel (combined radial velocity -> -e * v_r)
+                        vdr = b.vx_drv * e_rx + b.vy_drv * e_ry
+                        b.vx_drv -= vdr * e_rx
+                        b.vy_drv -= vdr * e_ry
+                        vir = b.vx_imp * e_rx + b.vy_imp * e_ry
+                        b.vx_imp += (-W_E * v_r - vir) * e_rx
+                        b.vy_imp += (-W_E * v_r - vir) * e_ry
+                        # budgeted spin scrub: the blade contour catches the
+                        # wall; angular impulse ~ scrub * J_wall * r_blade,
+                        # capped per strike, never flips the spin sign
+                        J_wall = b.mass * (1.0 + W_E) * v_r
+                        r_blade = b.r_at(math.atan2(e_ry, e_rx))
+                        dspin = (_param(params, "WALL_SPIN_SCRUB", 0.2)
+                                 * J_wall * r_blade / b.I_spin)
+                        dspin = min(dspin,
+                                    _param(params, "WALL_SCRUB_CAP", 0.05) * abs(b.spin))
+                        b.spin -= math.copysign(dspin, b.spin)
+                        wall_strikes.append({
+                            "t": round(t, 5), "body_id": b.id,
+                            "x": round(b.x, 3), "y": round(b.y, 3),
+                            "v_r_in": round(v_r, 3),
+                            "v_r_out": round(-W_E * v_r, 3),
+                            "spin_scrub": round(dspin, 4),
+                        })
+                    else:
+                        # resting/climbing contact: soft restoring spring
+                        a_wall = K_WALL * (r - R_BOWL)
+                        b.vx_imp -= a_wall * e_rx * dt_sub
+                        b.vy_imp -= a_wall * e_ry * dt_sub
+                    b.in_wall_zone = True
                 elif r > R_OUT:
                     # ring-out: geometry alone (center crossed R_OUT), Unit 3
                     b.alive = False
                     b.death_t = t
                     b.death_cause = "ring_out"
+                else:
+                    b.in_wall_zone = False
 
                 # 5. rotation accumulates (drives contour orientation)
                 b.rot += b.spin * dt_sub
@@ -424,6 +471,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                    if not k.startswith("_") and isinstance(getattr(params, k), (int, float, str))},
         "steps": steps,
         "collisions": events,
+        "wall_strikes": wall_strikes,
     }
 
     if out_path:

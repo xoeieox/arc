@@ -116,9 +116,15 @@ first (`numpy`, `trimesh`, `matplotlib`).
 5. Beyond Unit 4 — IN PROGRESS: Godot 1v1 match app landed (hot-seat hidden setup with
    own-trajectory preview, real-geometry GLB rendering, slow-mo/free camera/replay,
    collision-event framing); `sim/combo.py` mix-and-match builder over the local corpus
-   (31/33 blade sets accept a standard bit). Keep pushing per
-   `docs/playable-state-scope.md`; anything on that doc's out-of-scope list needs a human
-   check-in first.
+   (31/33 blade sets accept a standard bit). Bit-tip Coulomb drive LANDED 2026-07-03
+   (6/6 PASS, `sim/score_drive.py`): tip geometry measured from the bit mesh converts
+   spin into sustained travel — tops wander their whole life instead of parking after
+   launch; point/flat/rubber tips trade stamina for mobility (battle.py only,
+   simulate.py frozen). Wall recoil LANDED 2026-07-03 (5/5 PASS, `sim/score_wall.py`):
+   rim strikes recoil inelastically + scrub spin; ring-out preserved. Gates:
+   `docs/drive-acceptance-criteria.md`, `docs/wall-recoil-acceptance-criteria.md`.
+   Keep pushing per `docs/playable-state-scope.md`; anything on that doc's out-of-scope
+   list needs a human check-in first.
 
 ---
 
@@ -162,7 +168,7 @@ Scored by `sim/score.py` from `trajectory.json`. All five must pass.
 
 ```
 sim/
-  analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta) + assembly validation
+  analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta)/tip contact geometry + assembly validation
   precompute.py    # STL folder -> props.json (+ --glb render-mesh export)
   simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
   battle.py        # multi-body segments: contour collision, spin-steal (schema v2)
@@ -174,6 +180,9 @@ sim/
   score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
   score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
   score_stats.py       # Unit 4 gate   (4 criteria + degenerate/identical-input self-tests)
+  score_drive.py       # bit-tip drive gate (6 criteria + parked/free-energy/ceiling/
+                       #  drive-off/swap self-tests; criterion 6 umbrellas the four above)
+  score_wall.py        # wall recoil gate (5 criteria + energy-gain/pinned-slide self-tests)
   params.py        # tunable constants (Unit 1 orbit + Unit 2 collision groups)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/

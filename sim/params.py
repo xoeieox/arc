@@ -57,6 +57,18 @@ K_WALL = 100.0             # wall restoring accel (mm/s^2 per mm overshoot);
                            # climb the rim and ring-out (sqrt(K_WALL)*(R_OUT-R_BOWL))
 R_OUT_MM = 110.0           # arena boundary: center crossing = ring-out (Unit 3)
 
+# Wall strike (battle.py step 4; gate: sim/score_wall.py). A body CROSSING
+# into the wall zone with meaningful outward speed takes an inelastic radial
+# reflection (recoil, energy lost) + a budgeted spin scrub — instead of the
+# old lossless spring slide. Slow contact (< STRIKE_MIN) still rests on the
+# spring (a top rolling along the ridge), and very hard hits (> CLIMB) skip
+# the reflection and climb the rim so ring-outs stay reachable.
+WALL_RESTITUTION = 0.45    # radial restitution e (<1: inelastic recoil)
+WALL_STRIKE_MIN_MM_S = 20.0   # min outward radial speed to count as a strike
+WALL_CLIMB_MM_S = 300.0    # above this the body climbs the rim (spring only)
+WALL_SPIN_SCRUB = 0.2      # contour-catch scrub: dL = scrub * J_wall * r_blade
+WALL_SCRUB_CAP = 0.05      # max |spin| fraction scrubbed per strike
+
 # Collision (Unit 2, sim/battle.py) — phenomenological, tuned against
 # sim/score_collision.py's gate; see docs/unit-2-acceptance-criteria.md
 E_RESTITUTION = 0.55       # normal restitution (<=1; criterion 1 enforces)

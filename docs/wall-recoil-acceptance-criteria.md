@@ -1,0 +1,63 @@
+# Stadium Wall Recoil — Acceptance Criteria
+
+Gate: `sim/score_wall.py` (exit 0 iff all five criteria pass). Thresholds are
+a starting proposal (mirroring the handoff sketch in
+`docs/handoff-render-assembly-and-stadium-contact.md` §3), not settled physics.
+
+## The failure this exists to prevent
+
+The bowl wall was a purely conservative restoring spring: a body pushed past
+`R_BOWL` was shoved back toward center with **no** energy loss and **no**
+tangential effect, so a body riding the rim kept all its speed and spin and
+slid frictionlessly along the wall.
+
+## The model (sim/battle.py step 4; battle.py only — simulate.py's polar
+model is radius-clamped and never expresses wall contact)
+
+A body **crossing into** the wall zone (`R_BOWL < r <= R_OUT`) with outward
+radial speed `v_r` in `[WALL_STRIKE_MIN_MM_S, WALL_CLIMB_MM_S]` takes a
+discrete strike:
+
+- **Recoil:** the combined radial velocity (impulse + drive channels) reflects
+  to `-WALL_RESTITUTION * v_r` (e < 1: inelastic, kinetic energy lost). The
+  drive channel's radial part dies against the wall; the reflection rides the
+  impulse channel.
+- **Spin scrub:** the blade contour catches the wall — angular impulse
+  `WALL_SPIN_SCRUB * J_wall * r_blade` with `J_wall = m*(1+e)*v_r`, capped at
+  `WALL_SCRUB_CAP` of current spin per strike, never flipping the spin sign.
+  A wall-battered top loses its legs: the scrub lowers the drive's rolling
+  ceiling `|spin| * a_tip` through the shared spin state.
+- Contact slower than `WALL_STRIKE_MIN` rests on the original soft spring (a
+  top rolling along the ridge). Hits above `WALL_CLIMB` skip the reflection
+  and climb the rim under spring deceleration, so knockback can still cross
+  `R_OUT` — ring-out (Unit 3) semantics are untouched.
+- Strikes are recorded in a new additive `wall_strikes` trajectory list
+  (schema-optional; used by the gate to anchor strike times — the physics is
+  verified from emitted steps, never trusted from the events).
+
+## Criteria
+
+1. **Energy loss on strike** — translational KE (from emitted `vx/vy`, which
+   sum all velocity channels) strictly drops across the first strike, and
+   |spin| does not rise. *Self-test:* a fabricated reflection that leaves
+   faster than it arrived must FAIL.
+2. **Recoil direction** — first emitted step after the strike moves inward
+   (radial velocity < 0) and the body re-enters the bowl within 0.5s — no
+   pinned frictionless slide. *Self-test:* a fabricated trajectory parked
+   outside `R_BOWL` pushing outward must FAIL.
+3. **Restitution bound** — outgoing radial speed <= incoming radial speed
+   (e <= 1; no teleport / energy injection). Shares the criterion-1 self-test.
+4. **Ring-out reachable** — a hard approach (500 mm/s launch) still crosses
+   `R_OUT` and dies `ring_out`.
+5. **No-op inside bowl** — a near-center body (needle tip, quiet launch, 30s)
+   produces byte-identical trajectories under different `WALL_RESTITUTION`
+   values and records zero strikes.
+
+## Landed numbers (2026-07-03, WALL_RESTITUTION=0.45, STRIKE_MIN=20,
+CLIMB=300, SPIN_SCRUB=0.2, SCRUB_CAP=0.05)
+
+- Moderate strike (200 mm/s launch): v_r 79.2 -> 38.8 mm/s inward,
+  translational KE 139935 -> 33709 (76% lost), spin 312.3 -> 310.8 rad/s.
+- Hard approach: ring_out at t=0.28s. No-op run: identical steps, max_r 10mm.
+- Drive gate + all four unit gates re-run green after the change
+  (`sim/score_drive.py` RESULT: PASS including umbrella).
