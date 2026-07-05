@@ -70,6 +70,8 @@ class Body:
                                 or _param(params, "TIP_R_CURV_DEFAULT_MM", 25.0))
         self.mu_tip = float(props.get("mu_tip")
                             or _param(params, "MU_TIP_DEFAULT", 0.135))
+        self.tip_bite = float(props.get("tip_bite")
+                              or _param(params, "TIP_BITE_DEFAULT", 0.3))
         self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
         self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
         self.vx_grv = 0.0   # stadium channel: gravity-slope pull on the dish
@@ -92,12 +94,14 @@ class Body:
         self.spin_0 = abs(self.spin) if abs(self.spin) > 0 else 1.0
         self.rot = float(launch.get("rot", 0.0))
         self.wobble_phase = float(launch.get("wobble_phase", 0.0))
+        self.wobble_phase_accum = self.wobble_phase
         self.t_birth = float(launch.get("t", 0.0))
         self.alive = True
         self.death_t = None
         self.death_cause = None
         self.lean = 0.0
         self.lean_az = 0.0
+        self.wobble_amp = None
 
     def r_at(self, world_angle):
         """Contact radius toward a world-frame direction, given current rotation."""
@@ -138,23 +142,58 @@ def dish_height(r, params):
     return z_rim + (r - R_BOWL) * _param(params, "WALL_LEDGE_SLOPE", 0.15)
 
 
-def _update_lean(b, t, params):
-    """Wobble (same growth law as simulate.py) composed with slope tilt:
-    a top riding the dish partially aligns its axis with the local surface
-    normal (tilted toward the center), scaled by K_SURF_TILT — the render's
-    'tilt because the bit rides a sloped bowl'. The wobble oscillation leans
-    outward, the slope term inward; the emitted lean is their vector sum on
-    the radial axis. b.lean feeds the tip contact lever a_tip, so slope tilt
-    also (correctly) costs spin through the Coulomb drain."""
+def contact_tilt_factor(b, r, params):
+    """Grip factor in [0,1]: 1.0 when the top's lean tracks the local dish
+    surface normal (contact patch loaded evenly, full grip/bite); falls
+    toward 0 as lean diverges from the normal (the patch unloads on one
+    side and the tip skates instead of digging in). Replaces the old
+    constant-normal-force (m*g always) assumption. Uses the SAME
+    K_SURF_TILT-scaled reference angle _update_lean composes into b.lean
+    (not the raw dish slope) so this stays consistent with — and gated by
+    — the same surface-alignment assumption; using the raw slope here would
+    leak a radius-correlated signal into spin/drive even when K_SURF_TILT=0."""
+    tilt_ref = _param(params, "K_SURF_TILT", 0.85) * math.atan(dish_slope(r, params))
+    theta_c = abs(b.lean - tilt_ref)
+    return math.cos(min(theta_c, math.pi / 2 - 1e-3))
+
+
+def normal_force(b, r, params):
+    """Contact normal force [g*mm/s^2]: m*g scaled by the tilt grip factor
+    above, instead of a bare constant m*g."""
+    G = _param(params, "G_MM_S2", 9806.65)
+    return b.mass * G * contact_tilt_factor(b, r, params)
+
+
+def _update_lean(b, params, dt=None):
+    """Wobble composed with slope tilt: a top riding the dish partially
+    aligns its axis with the local surface normal (tilted toward the
+    center), scaled by K_SURF_TILT — the render's 'tilt because the bit
+    rides a sloped bowl'. The wobble oscillation leans outward, the slope
+    term inward; the emitted lean is their vector sum on the radial axis.
+    b.lean feeds the tip contact lever a_tip and the grip factor above, so
+    slope tilt also (correctly) costs spin through the Coulomb drain.
+
+    Unlike simulate.py's frozen Unit-1 wobble (a fixed WOBBLE_FREQ_HZ
+    ticking against wall-clock time regardless of spin), the oscillation
+    rate here is derived from the body's own spin state via an accumulated
+    phase (wobble_phase_accum): a fast top rocks faster, a dying top
+    settles into a slow, readable wobble instead of ticking at a constant
+    rate the whole time. Pass dt to advance the accumulator (per-substep
+    calls); omit it to just re-read the current lean for emit/logging
+    without advancing time."""
     K_WOBBLE = params.K_WOBBLE
     LEAN_0_RAD = params.LEAN_0_RAD
-    WOBBLE_FREQ_HZ = params.WOBBLE_FREQ_HZ
+    FREQ_BASE = _param(params, "WOBBLE_FREQ_BASE_HZ", 1.8)
+    K_FREQ_SPIN = _param(params, "K_WOBBLE_FREQ_SPIN", 0.0)
 
     r = math.hypot(b.x, b.y)
     spin_abs = abs(b.spin)
 
     wobble_amp = LEAN_0_RAD + K_WOBBLE * max(0.0, 1.0 - spin_abs / b.spin_0) ** 2
-    wob = wobble_amp * abs(math.sin(2.0 * math.pi * WOBBLE_FREQ_HZ * (t - b.t_birth) + b.wobble_phase))
+    wobble_hz = FREQ_BASE + K_FREQ_SPIN * spin_abs
+    if dt is not None:
+        b.wobble_phase_accum += 2.0 * math.pi * wobble_hz * dt
+    wob = wobble_amp * abs(math.sin(b.wobble_phase_accum))
     b.wobble_amp = wobble_amp
 
     tilt = _param(params, "K_SURF_TILT", 0.85) * math.atan(dish_slope(r, params))
@@ -288,12 +327,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     K_DRAG_RESID = _param(params, "K_DRAG_RESID", params.K_DRAG)
     K_TIP_TORQUE = _param(params, "K_TIP_TORQUE", 0.6)
     K_TIP_DRIVE = _param(params, "K_TIP_DRIVE", 4.0)
+    K_TIP_BITE = _param(params, "K_TIP_BITE", 0.15)
     K_TIP_DAMP = _param(params, "K_TIP_DAMP", 1.0)
     TIP_BIAS = _param(params, "TIP_DRIVE_BIAS_RAD", 0.25)
     G = _param(params, "G_MM_S2", 9806.65)
     LEAN_0 = params.LEAN_0_RAD
     K_IMP_DAMP = _param(params, "K_IMP_DAMP", 1.5)
     K_WALL = _param(params, "K_WALL", 400.0)
+    K_SURF_TILT_P = _param(params, "K_SURF_TILT", 0.85)
     R_BOWL = params.R_BOWL_MM
     LEAN_TOPPLE = _param(params, "LEAN_TOPPLE_RAD", 0.65)
     SPIN_TOPPLE = params.SPIN_TOPPLE_RPM * 2.0 * math.pi / 60.0
@@ -323,7 +364,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         # emit
         for b in active:
             if b.alive:
-                _update_lean(b, t, params)
+                _update_lean(b, params)
             steps.append({
                 "t": round(t, 4),
                 "body_id": b.id,
@@ -344,19 +385,36 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         for _ in range(n_sub):
             live = [b for b in active if b.alive]
             for b in live:
+                # 0. contact grip: r0 is the pre-move position this substep,
+                #    shared by the tilt-dependent normal force below (tip
+                #    torque, drive accel, and the new bite term all use the
+                #    SAME grip factor so a top that's fighting the slope
+                #    loses traction everywhere at once, not just partially)
+                r0 = math.hypot(b.x, b.y)
+                grip = contact_tilt_factor(b, r0, params)
+
                 # 1. spin decay: residual quadratic (aero, per-body m/I scale)
                 #    + Coulomb tip friction tau/I (the drain side of the tip
                 #    drive; unthrottled — a real tip always slips at the spin
                 #    term). a_tip uses last substep's lean (deterministic,
-                #    one-substep lag). Drain never flips the spin sign.
-                alpha_tip = K_TIP_TORQUE * b.mu_tip * b.mass * G * a_tip_of(b) / b.I_spin
+                #    one-substep lag). Normal force is tilt-scaled (grip),
+                #    not the old constant m*g. The bite/climb term below adds
+                #    its own drain (alpha_bite) — it's a second Coulomb force
+                #    at the same contact point doing real work (radial climb
+                #    against gravity), so it must be paid from spin too, or
+                #    the stadium becomes a free energy source. Drain never
+                #    flips the spin sign.
+                a_tip_lever = a_tip_of(b)
+                alpha_tip = K_TIP_TORQUE * b.mu_tip * grip * b.mass * G * a_tip_lever / b.I_spin
+                alpha_bite = (K_TIP_BITE * b.tip_bite * grip * K_SURF_TILT_P
+                              * b.mu_tip * b.mass * G * a_tip_lever / b.I_spin)
                 dsp = (K_DRAG_RESID * b.k_drag_scale * b.spin * abs(b.spin)
-                       + math.copysign(alpha_tip, b.spin)) * dt_sub
+                       + math.copysign(alpha_tip + alpha_bite, b.spin)) * dt_sub
                 b.spin = 0.0 if abs(dsp) >= abs(b.spin) else b.spin - dsp
 
                 # 2. lean update (wobble + slope tilt) for this substep;
                 #    az_out is the outward radial azimuth at b's position
-                az_out = _update_lean(b, t, params)
+                az_out = _update_lean(b, params, dt=dt_sub)
 
                 # 2b. bit-tip drive: friction at the contact point (offset
                 #     a_tip from the axis, on the down-slope side) opposes
@@ -375,7 +433,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 # DRAIN, where inertia belongs.
                 a_tip = a_tip_of(b)
                 sat = a_tip / (a_tip + _param(params, "TIP_SAT_MM", 2.0))
-                a_cmd = K_TIP_DRIVE * b.mu_tip * G * sat
+                a_cmd = K_TIP_DRIVE * b.mu_tip * grip * G * sat
                 s = 1.0 if b.spin >= 0 else -1.0
                 edx, edy = s * math.sin(az_out), -s * math.cos(az_out)
                 cb, sbi = math.cos(TIP_BIAS), math.sin(TIP_BIAS)
@@ -389,8 +447,28 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 v_d = ((b.vx_imp + b.vx_drv + b.vx_grv) * ex
                        + (b.vy_imp + b.vy_drv + b.vy_grv) * ey)
                 a_eff = a_cmd * min(max(1.0 - v_d / max(v_roll, 1e-9), 0.0), 1.0)
-                b.vx_drv = (b.vx_drv + a_eff * ex * dt_sub) * drv_decay
-                b.vy_drv = (b.vy_drv + a_eff * ey * dt_sub) * drv_decay
+
+                # 2b-ii. bite: a gripping tip (tip_bite) pushes a Coulomb-
+                # bounded fraction of the same contact force along the
+                # RADIAL (up-slope) direction too, not just tangentially —
+                # the missing "tooth" that lets spin carry a top up the
+                # wall instead of only drifting sideways. This only makes
+                # physical sense when the tip's lean is actually coupled to
+                # the real slope (same K_SURF_TILT alignment fraction grip
+                # is built from) — without that coupling there's no real
+                # "up-slope" direction for bite to climb, so scale by the
+                # SAME factor (not just the grip magnitude) or a wobble-only
+                # top would still get an ungated outward push. Folded into
+                # the same rolling-ceiling clamp below so it can't pump
+                # energy past the no-slip bound.
+                if r0 > 1e-9:
+                    e_rx, e_ry = b.x / r0, b.y / r0
+                else:
+                    e_rx = e_ry = 0.0
+                a_bite = K_TIP_BITE * b.tip_bite * grip * K_SURF_TILT_P * G * sat
+
+                b.vx_drv = (b.vx_drv + (a_eff * ex + a_bite * e_rx) * dt_sub) * drv_decay
+                b.vy_drv = (b.vy_drv + (a_eff * ey + a_bite * e_ry) * dt_sub) * drv_decay
                 v_mag = math.hypot(b.vx_drv, b.vy_drv)
                 if v_mag > v_roll:  # hard ceiling (exactly gateable)
                     scale = v_roll / v_mag

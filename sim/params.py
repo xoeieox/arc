@@ -59,6 +59,27 @@ K_TIP_DAMP = 0.3             # rolling-resistance damping on v_drv (1/s) — a
 TIP_DRIVE_BIAS_RAD = 0.05    # small outward bias; the dish now does the
                              # shaping that the old flat-plane wander needed
 
+# Tilt-dependent grip + climb/bite (battle.py only). The tip-torque and
+# tip-drive formulas above used a constant normal force (m*g); real contact
+# force falls off as a top leans away from the local dish-surface normal
+# (skates) and holds up when it tracks the slope (digs in) — see
+# contact_tilt_factor()/normal_force() in battle.py. K_TIP_BITE/tip_bite add
+# a distinct radial (up-slope) friction component beyond the existing purely
+# tangential drive, which is the missing "tooth" that lets spin convert into
+# climb instead of only lateral drift. tip_bite comes from props (future:
+# geometry-derived in analyze.py from real tip meshes) with the default
+# below applying to every current combo (no bit yet reports a measured
+# value) — expect BITE_TIP_DEFAULT and K_TIP_BITE to need re-tuning once
+# score_drive.py/score_wall.py/score_stadium.py are re-run against this.
+TIP_BITE_DEFAULT = 0.3       # default bite coefficient (0 = pure skate,
+                             # ~1 = strong gear-tooth grip)
+K_TIP_BITE = 0.10            # climb/bite drive gain (explore 0.05-0.15):
+                             # retuned down from an initial 0.15 — above
+                             # ~0.10 the radial force's per-step energy
+                             # delivery outpaces its own spin-drain payment
+                             # (alpha_bite) enough to trip score_stadium.py's
+                             # crit5 energy-honesty tolerance (0.5%/step)
+
 # Stadium geometry (battle.py only; the SAME surface godot/Arena.gd renders:
 # bowl_height(r) = r^2/(2*R_DISH) inside R_BOWL, + ledge outside — keep
 # Arena.gd's constants in sync with these). Gravity acts as a real vector on
@@ -123,4 +144,14 @@ T_MAX = 300.0
 # Initial conditions
 X0_MM = 25.0
 LEAN_0_RAD = 0.05          # ~3 degrees
-WOBBLE_FREQ_HZ = 1.8
+WOBBLE_FREQ_HZ = 1.8       # simulate.py (frozen Unit 1) only: fixed-rate
+                           # cosmetic wobble, time-locked to t-t_birth
+
+# battle.py's wobble is spin-coupled instead of time-locked (a top's actual
+# rocking rate should track its spin state, not tick at a constant rate
+# regardless of RPM): wobble_hz = BASE + K_SPIN * |spin|. Chosen so a top at
+# launch spin (SPIN_0_RPM=3000 -> 314.16 rad/s) reads close to the old fixed
+# 1.8Hz, decaying toward a low floor near SPIN_TOPPLE_RPM so it visibly
+# settles instead of still ticking fast right before topple.
+WOBBLE_FREQ_BASE_HZ = 0.25   # floor frequency near topple (Hz)
+K_WOBBLE_FREQ_SPIN = 0.005   # Hz per rad/s of spin

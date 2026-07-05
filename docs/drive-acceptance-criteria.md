@@ -103,3 +103,39 @@ still passes 6/6.
 - Re-landed numbers: sustained windows min 106 / max 177 mm/s; tip ordering
   point/flat/rubber = 30/274/410 mm/s, lifetimes 289/50/24 s; t_half A=58.5s
   B=50.3s; ceiling worst ratio 0.109; umbrella green.
+
+## Changelog — 2026-07-05: tilt-dependent grip + radial bite ("tooth")
+
+The tip-torque and drive terms above assumed a constant normal force (m*g)
+and a purely tangential drive force — a tip's spin could only push a top
+sideways, never let it dig in and climb the dish wall (the "slippery bit"
+problem). Two additions in `sim/battle.py`, both gated by the SAME
+`contact_tilt_factor()` grip term (1.0 when lean tracks the real dish
+surface normal, falling toward 0 as lean diverges from it — a top fighting
+the slope skates, one riding it digs in):
+
+- Tip torque (`alpha_tip`) and drive accel (`a_cmd`) are now scaled by grip
+  instead of using a bare `m*g`/`G`.
+- A new radial force (`a_bite`, gain `K_TIP_BITE`, per-body `tip_bite`
+  coefficient) pushes along the outward/up-slope direction — the missing
+  "tooth" that lets a well-gripping tip under spin add real climb, not just
+  tangential drift. It carries its own spin drain (`alpha_bite`, mirroring
+  `alpha_tip`'s formula) so the stadium stays an energy sink, not a source.
+  Both grip and bite are additionally gated by `K_SURF_TILT` directly (not
+  just through the grip factor) — without that same real-surface-alignment
+  coupling there's no meaningful "up-slope" direction for bite to act along,
+  and an ungated bite term was found to leak a spurious lean/radius
+  correlation into `score_stadium.py`'s crit3 no-tilt self-test.
+- `score_drive.py`'s drive-off self-test now zeroes both `K_TIP_DRIVE` and
+  `K_TIP_BITE` (two independent contact-force terms now drive sustained
+  travel, so a true sit-still baseline needs both off).
+- `K_TIP_BITE` landed at **0.10** (down from an initial 0.15): above that,
+  bite's per-step energy delivery outpaces `alpha_bite`'s drain payment
+  enough to trip `score_stadium.py` crit5's 0.5%/step energy-honesty
+  tolerance. No other threshold in this doc needed re-derivation — all 6
+  criteria and both self-tests pass unchanged at these landed numbers.
+- Confirmed via `sim/telemetry.py`: a `tip_bite=1.0` top rides dramatically
+  higher on the dish than a `tip_bite=0.0` top on the same body (mean radius
+  63mm vs 47mm, max radius 110mm vs 66mm, time spent past 60mm radius 65%
+  vs 8%) — the climb effect is real and differentiates tip designs, not
+  just a tuning artifact.

@@ -307,13 +307,16 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
     traj_b = solo_run(props_b, clone_params(params))
 
     r1 = crit1_sustained(traj_a)
-    # dynamic self-test: the same metric must FAIL with the drive disabled
-    # (proves it catches the original translate-then-park behavior)
-    no_drive = solo_run(props, clone_params(params, K_TIP_DRIVE=0.0))
+    # dynamic self-test: the same metric must FAIL with BOTH drive terms
+    # disabled (proves it catches the original translate-then-park
+    # behavior) — K_TIP_BITE is a second, independent contact-force term
+    # (radial climb/bite) added alongside the original tangential
+    # K_TIP_DRIVE, so both must be off for a true sit-still baseline.
+    no_drive = solo_run(props, clone_params(params, K_TIP_DRIVE=0.0, K_TIP_BITE=0.0))
     r1_off = crit1_sustained(no_drive)
     if r1_off["pass"]:
-        print("SCORER ERROR: criterion 1 passed with K_TIP_DRIVE=0 — the metric "
-              "does not catch the sit-still behavior", file=sys.stderr)
+        print("SCORER ERROR: criterion 1 passed with K_TIP_DRIVE=0/K_TIP_BITE=0 — "
+              "the metric does not catch the sit-still behavior", file=sys.stderr)
         sys.exit(2)
 
     tips = {

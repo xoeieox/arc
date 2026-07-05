@@ -88,3 +88,20 @@ BOWL_WALL_SLOPE=0.9, BOWL_PROFILE_EXP=3, K_SURF_TILT=0.85)
   0.4→0.7 for the harder downhill approaches), score_match (5/5),
   score_stats (4/4), score_drive (6/6 incl. umbrella), score_wall (5/5 with
   physics-rescaled scenario speeds — see that doc's changelog).
+
+## Changelog — 2026-07-05: tilt-dependent grip + radial bite ("tooth")
+
+See `docs/drive-acceptance-criteria.md`'s matching changelog entry for the
+full description (tilt-dependent normal force + new `K_TIP_BITE` radial
+climb term, both in `sim/battle.py`, gated by grip and `K_SURF_TILT`).
+Re-landed here at K_TIP_BITE=0.10, PagodaCalm(+THE FIST): 50/71 revs,
+0% parked, mid speed 230/449 (A) and 223/446 (B) peak, lean inner/outer
+0.142/0.200 rad (split r=50mm), spiral 58→41mm, worst energy-honesty step
++7.25e-4 (A) / +0.0 (B) — all 6 criteria and both self-tests (flat-dish,
+no-tilt) pass unchanged.
+
+One self-test fix was needed: an early `K_TIP_BITE` value leaked a spurious
+lean/radius correlation into crit3's no-tilt self-test (an ungated radial
+push correlating with wobble state, not real surface tilt) — fixed by
+gating both grip and bite through the same `K_SURF_TILT` coupling, not just
+through the grip magnitude. See battle.py's `contact_tilt_factor()` comment.
