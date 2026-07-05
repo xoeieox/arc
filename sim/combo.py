@@ -250,13 +250,21 @@ def make_standard_ratchet(out_path):
     return out_path
 
 
-def build(blade_src, bit_src, name, out_root, ratchet_src=None):
+class IncompatibleCombo(ValueError):
+    """The chosen parts fail assembly validation — an expected corpus-truth
+    outcome ('some pairings are impossible'), distinct from bad arguments."""
+
+
+def build_combo(blade_src, bit_src, name, out_root, ratchet_src=None, verbose=True):
     """Union the chosen blade parts + ratchet + bit into a fresh combo folder,
     then validate through the standard loader (off-axis/finite checks) and
     report props + stats. Incompatible pairings fail loudly. When neither the
     blade set nor --ratchet supplies a ratchet, the generated STANDARD ratchet
     is inserted as the middle layer so every assembled stack (and its render)
-    is bit -> ratchet -> blade."""
+    is bit -> ratchet -> blade.
+
+    Importable core: raises ValueError / IncompatibleCombo; returns the built
+    combo dir. The CLI wrapper `build` maps these to the old exit codes."""
     match_mod = _load("match")
     stats_mod = _load("stats")
 
@@ -265,22 +273,17 @@ def build(blade_src, bit_src, name, out_root, ratchet_src=None):
     if os.path.isdir(os.path.join(blade_src, "Models", "Blade")):
         blade_dir = os.path.join(blade_src, "Models", "Blade")
     if not os.path.isdir(blade_dir):
-        print(f"ERROR: blade source not found: {blade_src}", file=sys.stderr)
-        sys.exit(1)
+        raise ValueError(f"blade source not found: {blade_src}")
     blade_stls = sorted(f for f in os.listdir(blade_dir) if f.lower().endswith(".stl"))
     if not blade_stls:
-        print(f"ERROR: no STL parts in blade source: {blade_dir}", file=sys.stderr)
-        sys.exit(1)
+        raise ValueError(f"no STL parts in blade source: {blade_dir}")
 
     if not (os.path.isfile(bit_src) and bit_src.lower().endswith(".stl")):
-        print(f"ERROR: bit source must be a .stl file: {bit_src}", file=sys.stderr)
-        sys.exit(1)
+        raise ValueError(f"bit source must be a .stl file: {bit_src}")
 
     if ratchet_src is not None and not (os.path.isfile(ratchet_src)
                                         and ratchet_src.lower().endswith(".stl")):
-        print(f"ERROR: ratchet source must be a .stl file: {ratchet_src}",
-              file=sys.stderr)
-        sys.exit(1)
+        raise ValueError(f"ratchet source must be a .stl file: {ratchet_src}")
 
     out_dir = os.path.join(out_root, name)
     if os.path.exists(out_dir):
@@ -317,10 +320,7 @@ def build(blade_src, bit_src, name, out_root, ratchet_src=None):
         props = match_mod.load_top(out_dir)
     except match_mod.LoadError as e:
         shutil.rmtree(out_dir)
-        print(f"INCOMPATIBLE: {e}", file=sys.stderr)
-        print("(designer quirks make some pairings impossible — try parts that "
-              "share the standard frame)", file=sys.stderr)
-        sys.exit(2)
+        raise IncompatibleCombo(str(e))
 
     # mate sanity: the bit tip should be the assembly's lowest point
     import trimesh
@@ -329,14 +329,31 @@ def build(blade_src, bit_src, name, out_root, ratchet_src=None):
     bit_zmin = float(bit_mesh.vertices[:, 2].min())
     blade_zmin = min(float(trimesh.load(os.path.join(out_dir, f), force="mesh").vertices[:, 2].min())
                      for f in blade_stls)
-    if blade_zmin < bit_zmin - 2.0:
+    if verbose and blade_zmin < bit_zmin - 2.0:
         print(f"note: blade extends {bit_zmin - blade_zmin:.1f}mm below the bit tip — "
               f"this pairing may not sit cleanly on its tip")
 
-    block = stats_mod.compute_stats(props)
-    print(f"built combo -> {out_dir}  ({ratchet_note})")
-    print(stats_mod.render_panel(block))
+    if verbose:
+        block = stats_mod.compute_stats(props)
+        print(f"built combo -> {out_dir}  ({ratchet_note})")
+        print(stats_mod.render_panel(block))
     return out_dir
+
+
+def build(blade_src, bit_src, name, out_root, ratchet_src=None):
+    """CLI wrapper around build_combo: same messages and exit codes as before
+    (1 = bad arguments, 2 = incompatible pairing)."""
+    try:
+        return build_combo(blade_src, bit_src, name, out_root,
+                           ratchet_src=ratchet_src, verbose=True)
+    except IncompatibleCombo as e:
+        print(f"INCOMPATIBLE: {e}", file=sys.stderr)
+        print("(designer quirks make some pairings impossible — try parts that "
+              "share the standard frame)", file=sys.stderr)
+        sys.exit(2)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 def main():

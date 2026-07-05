@@ -139,7 +139,20 @@ first (`numpy`, `trimesh`, `matplotlib`).
    reads behavior tells (revolutions, parked fraction, radial occupancy, events) off
    any trajectory headless. `combo.py build` now always yields a bit -> ratchet ->
    blade stack: `--ratchet <stl>`, or a generated original standard ratchet when the
-   design lacks one. Keep pushing per `docs/playable-state-scope.md`; anything on
+   design lacks one. Visual combo builder + CPU opponent LANDED 2026-07-05 (5/5 PASS,
+   `sim/score_builder.py` — hermetic gate on a generated synthetic corpus, no local
+   third-party designs touched): `sim/builder.py` flattens the corpus scan into an
+   alphabetical blade/ratchet/bit catalog with per-part PNG thumbnails (headless
+   matplotlib painter's render, part colors matching the GLB materials); Godot's
+   BuilderPanel is the click-a-layer thumbnail grid; setup shows the loaded top as a
+   ghost at its rim spot and re-simulates the player's own trajectory LIVE on every
+   slider tweak (debounced 0.25s; one preview round-trip measures ~0.15s). CPU mode
+   ("Battle the CPU"): `builder.cpu_build` is a seeded deterministic scripted chooser
+   (bounds in `CPU_LAUNCH_RANGES`, non-learning by scope) that locks in first; its
+   solo path IS drawn while the human aims — a deliberate, documented exception to
+   the hidden-setup rule (aiming against a known path is the mode's point). Gate:
+   `docs/builder-cpu-acceptance-criteria.md`; autopilot arg `P2=cpu` smoke-tests the
+   flow. Keep pushing per `docs/playable-state-scope.md`; anything on
    that doc's out-of-scope list needs a human check-in first.
 
 ---
@@ -191,7 +204,8 @@ sim/
   match.py         # BYO loader + launch-log runner + win-condition decider
   stats.py         # props -> derived stat panel (documented STAT_DEFS formulas)
   combo.py         # mix-and-match: corpus part catalog + combo folder builder
-  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/match modes)
+  builder.py       # visual-builder catalog (alphabetical layers + PNG thumbs) + seeded CPU pick
+  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/match/catalog/build/cpu_pick)
   score.py             # Unit 1 gate   (5 criteria + zombie self-test)
   score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
   score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
@@ -201,19 +215,24 @@ sim/
   score_wall.py        # wall recoil gate (5 criteria + energy-gain/pinned-slide self-tests)
   score_stadium.py     # stadium physics gate (6 criteria + pinned/free-energy/
                        #  flat-dish/no-tilt self-tests; telemetry-backed)
+  score_builder.py     # builder+CPU gate (5 criteria + detector self-tests;
+                       #  hermetic — runs on a generated synthetic corpus)
   telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy)
   params.py        # tunable constants (Unit 1 orbit + collision + stadium groups)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
   project.godot
   scenes/Main.tscn
-  scripts/Main.gd            # title -> P1/P2 hidden setup -> battle -> result
+  scripts/Main.gd            # title -> setup (hot-seat or CPU) -> battle -> result;
+                             #  live debounced trajectory preview + launch-spot ghost
+  scripts/BuilderPanel.gd    # visual combo builder overlay (click-a-layer thumbnail grid)
   scripts/PipelineClient.gd  # spawns sim/arc_pipeline.py, polls status.json
   scripts/TopBody.gd         # runtime GLB load (real geometry), trajectory posing
   scripts/Playback.gd        # interpolated playback, slow-mo, scrub
   scripts/CameraRig.gd       # free orbit camera, follow modes, jump-to-collision
   scripts/Arena.gd           # bowl, R_out ring, time-windowed collision markers
-  scripts/TrajectoryLine.gd  # own-preview line (opponent's is never drawn)
+  scripts/TrajectoryLine.gd  # own-preview line (opponent's never drawn — except the
+                             #  CPU's locked-in path, revealed by design in CPU mode)
 props.json         # Reference A (PagodaCalm) derived fixture
 props_ref_b.json   # Reference B (THE FIST) derived fixture (3-part, bit missing)
 requirements.txt
@@ -228,6 +247,7 @@ match JSON, built combos) derived from locally-loaded designs.
 
 Godot smoke test (headless, exercises setup -> preview -> match -> battle -> result):
 `godot --headless --path godot -- --autopilot P1=<combo folder> P2=<combo folder>`
-(add `--write-movie frames/f.png --fixed-fps 10` without `--headless` for rendered frames)
+(`P2=cpu` runs the CPU-opponent flow instead — needs a prior catalog run; add
+`--write-movie frames/f.png --fixed-fps 10` without `--headless` for rendered frames)
 
 ---

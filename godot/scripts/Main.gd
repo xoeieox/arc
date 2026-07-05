@@ -6,8 +6,11 @@
 ## local paths at runtime; nothing is bundled (zero-bundled-designs invariant).
 ##
 ## Hidden-setup rule: during setup each player may preview their OWN
-## trajectory line; the opponent's is never shown. Battle playback supports
-## slow-mo, pause, scrubbing, free camera, and jump-to-collision framing.
+## trajectory line; the opponent's is never shown. ONE deliberate exception:
+## in CPU mode the CPU locks its launch first and its path IS shown while the
+## human aims — playing against a known trajectory is the point of the mode.
+## Battle playback supports slow-mo, pause, scrubbing, free camera, and
+## jump-to-collision framing.
 extends Node3D
 
 enum State { TITLE, SETUP, SIMULATING, BATTLE, RESULT }
@@ -23,7 +26,22 @@ var cam_rig: CameraRig
 var playback: Playback
 var bodies: Dictionary = {}          # body_id -> TopBody
 var preview_line: TrajectoryLine
+var cpu_line: TrajectoryLine         # CPU's locked-in path, shown on purpose
 var match_data: Dictionary = {}
+
+# CPU mode (dumb scripted opponent; it locks in first, path shown)
+var vs_cpu: bool = false
+var cpu_ready: bool = false
+
+# setup-phase ghosts: the loaded top standing at its launch spot, moved live
+var _ghosts: Dictionary = {}         # player -> TopBody
+var _ghost_rot: float = 0.0
+
+# live preview: any tweak marks dirty; a short debounce + latest-wins refire
+const PREVIEW_DEBOUNCE := 0.25
+var _preview_dirty: bool = false
+var _preview_wait: float = 0.0
+var _deferred_match: bool = false    # lock-in pressed while a preview ran
 
 # per-player setup state (launch params live here until the match request)
 var setup: Dictionary = {
@@ -41,16 +59,23 @@ var busy_panel: Control
 var busy_label: Label
 var battle_hud: Control
 var result_panel: Control
+const BuilderPanelScript := preload("res://scripts/BuilderPanel.gd")
+
 var file_dialog: FileDialog
+var builder: Control  # BuilderPanel (preloaded; avoids global class cache)
 var _setup_widgets: Dictionary = {}
 var _hud_widgets: Dictionary = {}
 var _pending_action: String = ""     # what the current pipeline call is for
+var _dialog_purpose: String = "design"  # design folder vs builder corpus pick
 
 # autopilot: self-driving smoke run (--autopilot P1=<path> P2=<path>), used
-# for headless/movie verification — exercises setup, preview, match, battle
+# for headless/movie verification — exercises setup, preview, match, battle.
+# P2=cpu exercises the CPU-opponent flow instead (fixed seed, needs a
+# builder catalog from a prior catalog run on this machine).
 var autopilot: bool = false
 var _auto_stage: int = 0
 var _auto_paths: Dictionary = {}
+var _auto_cpu: bool = false
 var _auto_result_frames: int = 0
 
 func _ready() -> void:
@@ -66,15 +91,21 @@ func _ready() -> void:
 	add_child(playback)
 	preview_line = TrajectoryLine.new()
 	add_child(preview_line)
+	cpu_line = TrajectoryLine.new()
+	add_child(cpu_line)
 
 	ui = CanvasLayer.new()
 	add_child(ui)
 	_build_title()
 	_build_setup_panel()
-	_build_busy_panel()
 	_build_battle_hud()
 	_build_result_panel()
 	_build_file_dialog()
+	builder = BuilderPanelScript.new()
+	builder.assemble_requested.connect(_on_builder_assemble)
+	builder.corpus_requested.connect(_pick_corpus)
+	ui.add_child(builder)
+	_build_busy_panel()  # busy overlay stays on top of the builder
 	_enter_title()
 	_parse_autopilot_args()
 	if autopilot:
@@ -91,9 +122,14 @@ func _parse_autopilot_args() -> void:
 			autopilot = true
 		elif args[i].begins_with("P1=") or args[i].begins_with("P2="):
 			var kv := args[i].split("=", true, 1)
-			_auto_paths[kv[0]] = kv[1]
-	if autopilot and _auto_paths.size() != 2:
-		push_error("autopilot needs P1=<path> P2=<path>")
+			if kv[0] == "P2" and kv[1] == "cpu":
+				_auto_cpu = true
+				vs_cpu = true
+			else:
+				_auto_paths[kv[0]] = kv[1]
+	if autopilot and (not _auto_paths.has("P1")
+			or (not _auto_cpu and not _auto_paths.has("P2"))):
+		push_error("autopilot needs P1=<path> and P2=<path or 'cpu'>")
 		autopilot = false
 
 func _autopilot_next(ok: bool, error: String) -> void:
@@ -102,10 +138,44 @@ func _autopilot_next(ok: bool, error: String) -> void:
 		get_tree().quit(1)
 		return
 	match _auto_stage:
-		1:  # setup done -> preview P1 (own-line rule exercised)
-			_auto_stage = 2
+		1:  # setup done -> CPU pick (cpu run) or straight to preview P1
 			setup["P1"]["loaded"] = true
+			if _auto_cpu:
+				_auto_stage = 10
+				pipeline.request({"mode": "cpu_pick", "player": "P2", "seed": 7})
+				return
+			_auto_stage = 2
 			setup["P2"]["loaded"] = true
+			pipeline.request({
+				"mode": "preview",
+				"tops": {"P1": pipeline.artifact_path("props_P1.json")},
+				"launches": [_launch_dict("P1")],
+				"t_max": 10.0,
+			})
+		10:  # CPU locked in -> its spec drives P2; then its visible path
+			var spec: Variant = pipeline.read_json("cpu_P2.json")
+			if spec == null or not _apply_cpu_spec(spec):
+				printerr("AUTOPILOT FAIL: cpu_P2.json unusable")
+				get_tree().quit(1)
+				return
+			print("AUTOPILOT CPU: %s" % JSON.stringify(spec.get("parts", {})))
+			_auto_stage = 11
+			pipeline.request({
+				"mode": "preview",
+				"tops": {"P2": pipeline.artifact_path("props_P2.json")},
+				"launches": [_launch_dict("P2")],
+				"t_max": 10.0,
+			})
+		11:  # CPU path drawn (the deliberate reveal); also exercise the
+			# builder overlay against the local catalog, then preview P1
+			var cpu_traj: Variant = pipeline.read_json("preview_P2.json")
+			if cpu_traj != null:
+				cpu_line.show_trajectory(cpu_traj, PLAYER_COLORS["P2"], Callable(Arena, "bowl_height"))
+			var cat: Variant = pipeline.read_json("builder_catalog.json")
+			if cat != null:
+				builder.open("P1", cat)
+				print("AUTOPILOT BUILDER: grid ok (%d blades)" % [cat.get("blades", []).size()])
+			_auto_stage = 2
 			pipeline.request({
 				"mode": "preview",
 				"tops": {"P1": pipeline.artifact_path("props_P1.json")},
@@ -114,6 +184,7 @@ func _autopilot_next(ok: bool, error: String) -> void:
 			})
 		2:  # preview done -> show line briefly, then match
 			_auto_stage = 3
+			builder.visible = false
 			var traj: Variant = pipeline.read_json("preview_P1.json")
 			if traj != null:
 				preview_line.show_trajectory(traj, PLAYER_COLORS["P1"], Callable(Arena, "bowl_height"))
@@ -154,9 +225,18 @@ func _build_title() -> void:
 	box.add_child(sub)
 	box.add_child(_spacer(24))
 	var start := Button.new()
-	start.text = "  Start 1v1 Match  "
-	start.pressed.connect(_start_setup)
+	start.text = "  Start 1v1 Match (hot-seat)  "
+	start.pressed.connect(func() -> void:
+		vs_cpu = false
+		_start_setup())
 	box.add_child(start)
+	box.add_child(_spacer(8))
+	var cpu_btn := Button.new()
+	cpu_btn.text = "  Battle the CPU  "
+	cpu_btn.pressed.connect(func() -> void:
+		vs_cpu = true
+		_start_setup())
+	box.add_child(cpu_btn)
 	title_panel.add_child(box)
 	ui.add_child(title_panel)
 
@@ -185,10 +265,19 @@ func _build_setup_panel() -> void:
 	box.add_child(hint)
 	box.add_child(_spacer(8))
 
+	var load_row := HBoxContainer.new()
 	var pick := Button.new()
 	pick.text = "Choose design folder…"
-	pick.pressed.connect(func() -> void: file_dialog.popup_centered_ratio(0.6))
-	box.add_child(pick)
+	pick.pressed.connect(func() -> void:
+		_dialog_purpose = "design"
+		file_dialog.title = "Choose a combo folder (a directory of STL parts)"
+		file_dialog.popup_centered_ratio(0.6))
+	load_row.add_child(pick)
+	var build_btn := Button.new()
+	build_btn.text = "Build a combo…"
+	build_btn.pressed.connect(_open_builder)
+	load_row.add_child(build_btn)
+	box.add_child(load_row)
 	var path_label := Label.new()
 	path_label.text = "(no design loaded)"
 	path_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
@@ -213,14 +302,15 @@ func _build_setup_panel() -> void:
 	_setup_widgets["dir"] = dir_check
 	box.add_child(_spacer(8))
 
+	var live := Label.new()
+	live.text = ""
+	live.modulate = Color(1, 1, 1, 0.55)
+	box.add_child(live)
+	_setup_widgets["live"] = live
+
 	var row := HBoxContainer.new()
-	var prev_btn := Button.new()
-	prev_btn.text = "Preview my trajectory"
-	prev_btn.pressed.connect(_request_preview)
-	row.add_child(prev_btn)
-	_setup_widgets["preview_btn"] = prev_btn
 	var lock_btn := Button.new()
-	lock_btn.text = "Lock in"
+	lock_btn.text = "  Lock in  "
 	lock_btn.pressed.connect(_lock_in)
 	row.add_child(lock_btn)
 	_setup_widgets["lock_btn"] = lock_btn
@@ -369,11 +459,18 @@ func _start_setup() -> void:
 	bodies.clear()
 	arena.clear_markers()
 	preview_line.clear()
+	cpu_line.clear()
+	_clear_ghosts()
+	cpu_ready = false
+	_preview_dirty = false
+	_deferred_match = false
 	setup["P1"]["loaded"] = false
 	setup["P2"]["loaded"] = false
 	_refresh_setup_ui()
 	_show_only(setup_panel)
 	cam_rig.jump_to(Vector3.ZERO, 300.0)
+	if vs_cpu and not autopilot:
+		_begin_cpu_pick()
 
 func _refresh_setup_ui() -> void:
 	var s: Dictionary = setup[setup_player]
@@ -386,8 +483,10 @@ func _refresh_setup_ui() -> void:
 	_setup_widgets["power"].set_value_no_signal(s["power"])
 	_setup_widgets["rpm"].set_value_no_signal(s["spin_rpm"])
 	_setup_widgets["dir"].set_pressed_no_signal(s["spin_dir"] < 0)
-	_setup_widgets["preview_btn"].disabled = not s["loaded"]
 	_setup_widgets["lock_btn"].disabled = not s["loaded"]
+	_setup_widgets["live"].text = ""
+	if vs_cpu and cpu_ready:
+		_setup_widgets["live"].text = "the CPU locked in the red path — aim against it"
 	if s["loaded"]:
 		_show_stats(setup_player)
 
@@ -400,9 +499,21 @@ func _on_setup_changed() -> void:
 	s["power"] = _setup_widgets["power"].value
 	s["spin_rpm"] = _setup_widgets["rpm"].value
 	s["spin_dir"] = -1.0 if _setup_widgets["dir"].button_pressed else 1.0
-	preview_line.clear()  # stale after any parameter change
+	_mark_preview_dirty()
+
+## Live preview: any tweak re-simulates the player's own line after a short
+## debounce. The old line stays up until its replacement arrives (~0.3s).
+func _mark_preview_dirty() -> void:
+	_preview_dirty = true
+	_preview_wait = PREVIEW_DEBOUNCE
 
 func _on_folder_chosen(dir: String) -> void:
+	if _dialog_purpose == "corpus":
+		_pending_action = "catalog"
+		busy_label.text = "cataloging parts — a new corpus can take a minute…"
+		busy_panel.visible = true
+		pipeline.request({"mode": "catalog", "corpus": dir})
+		return
 	setup[setup_player]["path"] = dir
 	setup[setup_player]["loaded"] = false
 	_pending_action = "setup_" + setup_player
@@ -420,10 +531,10 @@ func _launch_dict(player: String) -> Dictionary:
 		"spin_rpm": s["spin_rpm"], "spin_dir": s["spin_dir"],
 	}
 
-func _request_preview() -> void:
+## Fire the (silent, non-modal) live preview for the current setup player.
+func _request_preview_silent() -> void:
 	_pending_action = "preview_" + setup_player
-	busy_label.text = "simulating your trajectory…"
-	busy_panel.visible = true
+	_setup_widgets["live"].text = "simulating…"
 	pipeline.request({
 		"mode": "preview",
 		"tops": {setup_player: pipeline.artifact_path("props_%s.json" % setup_player)},
@@ -433,13 +544,16 @@ func _request_preview() -> void:
 
 func _lock_in() -> void:
 	preview_line.clear()
-	if setup_player == "P1":
+	if not vs_cpu and setup_player == "P1":
 		setup_player = "P2"
 		_refresh_setup_ui()
 	else:
 		_request_match()
 
 func _request_match() -> void:
+	if pipeline.is_busy():  # a live preview is in flight; go when it lands
+		_deferred_match = true
+		return
 	state = State.SIMULATING
 	_pending_action = "match"
 	busy_label.text = "battle underway — Collider is simulating…"
@@ -454,36 +568,176 @@ func _request_match() -> void:
 		"t_max": 600.0,
 	})
 
+# ======================================================================
+# Visual combo builder + corpus catalog
+# ======================================================================
+func _open_builder() -> void:
+	var cat: Variant = pipeline.read_json("builder_catalog.json")
+	if cat == null:
+		_pick_corpus()
+		return
+	builder.open(setup_player, cat)
+
+func _pick_corpus() -> void:
+	_dialog_purpose = "corpus"
+	file_dialog.title = "Choose your parts corpus folder (local designs; nothing ships)"
+	file_dialog.popup_centered_ratio(0.6)
+
+func _on_builder_assemble(sel: Dictionary) -> void:
+	_pending_action = "build_" + str(sel["player"])
+	busy_label.text = "assembling combo & analyzing geometry…"
+	busy_panel.visible = true
+	pipeline.request({
+		"mode": "build",
+		"player": sel["player"],
+		"name": sel["name"],
+		"blade": sel["blade"],
+		"ratchet": sel["ratchet"],
+		"bit": sel["bit"],
+	})
+
+# ======================================================================
+# CPU opponent — picks & locks first; its path is shown on purpose
+# ======================================================================
+func _begin_cpu_pick() -> void:
+	if pipeline.read_json("builder_catalog.json") == null:
+		_alert("The CPU picks parts from your local corpus.\nChoose a corpus folder first.")
+		_pick_corpus()
+		return
+	_pending_action = "cpu_pick"
+	busy_label.text = "the CPU is choosing its combo…"
+	busy_panel.visible = true
+	pipeline.request({"mode": "cpu_pick", "player": "P2", "seed": randi() % 1000000})
+
+func _apply_cpu_spec(spec: Dictionary) -> bool:
+	var launch: Dictionary = spec.get("launch", {})
+	if launch.is_empty():
+		return false
+	var s: Dictionary = setup["P2"]
+	s["path"] = str(spec.get("combo_dir", ""))
+	s["loaded"] = true
+	s["angle_deg"] = float(launch.get("angle_deg", 0.0))
+	s["aim_deg"] = float(launch.get("aim_deg", 180.0))
+	s["power"] = float(launch.get("power_mm_s", 140.0))
+	s["spin_rpm"] = float(launch.get("spin_rpm", 3000.0))
+	s["spin_dir"] = float(launch.get("spin_dir", 1.0))
+	cpu_ready = true
+	_spawn_ghost("P2")
+	return true
+
+# ======================================================================
+# Setup-phase ghosts: the loaded top standing at its launch spot
+# ======================================================================
+func _spawn_ghost(player: String) -> void:
+	if _ghosts.has(player):
+		_ghosts[player].queue_free()
+		_ghosts.erase(player)
+	var body := TopBody.new()
+	body.body_id = player
+	add_child(body)
+	if not body.load_glb(pipeline.artifact_path("top_%s.glb" % player)):
+		body.use_placeholder(PLAYER_COLORS.get(player, Color.WHITE))
+	_ghosts[player] = body
+
+func _clear_ghosts() -> void:
+	for p in _ghosts:
+		_ghosts[p].queue_free()
+	_ghosts.clear()
+
+func _update_ghosts(delta: float) -> void:
+	_ghost_rot += delta * 3.0  # slow idle spin, rendering flourish only
+	for p in _ghosts:
+		var body: TopBody = _ghosts[p]
+		# hidden setup: only the current player's ghost — plus the CPU's,
+		# which is public knowledge in CPU mode
+		var show: bool = (p == setup_player and setup[p]["loaded"]) \
+				or (vs_cpu and p == "P2" and cpu_ready)
+		body.visible = show and state == State.SETUP
+		if not body.visible:
+			continue
+		var s: Dictionary = setup[p]
+		var ang: float = deg_to_rad(s["angle_deg"])
+		body.pose(SPAWN_R * cos(ang), SPAWN_R * sin(ang), 0.0,
+				_ghost_rot * s["spin_dir"], 0.0, 0.0, true, delta,
+				Callable(Arena, "bowl_height"))
+
 func _on_pipeline_finished(ok: bool, error: String) -> void:
 	busy_panel.visible = false
-	if autopilot and _auto_stage in [1, 2]:
+	if autopilot and _auto_stage in [1, 2, 10, 11]:
 		_autopilot_next(ok, error)
 		return
 	if autopilot and _auto_stage == 3 and ok:
 		_auto_stage = 4  # fall through to normal match handling below
+	var action := _pending_action
+	_pending_action = ""
 	if not ok:
-		_alert("Pipeline error:\n" + error)
+		if action.begins_with("preview_"):
+			_setup_widgets["live"].text = "preview failed (see console)"
+			printerr("preview error: " + error)
+		else:
+			_alert("Pipeline error:\n" + error)
 		if state == State.SIMULATING:
 			state = State.SETUP
 			_show_only(setup_panel)
+		_deferred_match = false
 		return
-	if _pending_action.begins_with("setup_"):
-		var player := _pending_action.trim_prefix("setup_")
+	if action.begins_with("setup_"):
+		var player := action.trim_prefix("setup_")
 		setup[player]["loaded"] = true
+		_spawn_ghost(player)
 		_refresh_setup_ui()
-	elif _pending_action.begins_with("preview_"):
-		var player := _pending_action.trim_prefix("preview_")
-		var traj: Variant = pipeline.read_json("preview_%s.json" % player)
+		_mark_preview_dirty()
+	elif action.begins_with("build_"):
+		var player := action.trim_prefix("build_")
+		var status: Variant = pipeline.read_json("status.json")
+		var combo_dir := str(status.get("combo_dir", "")) if status != null else ""
+		setup[player]["path"] = combo_dir
+		setup[player]["loaded"] = true
+		builder.visible = false
+		_spawn_ghost(player)
+		_refresh_setup_ui()
+		_mark_preview_dirty()
+	elif action == "catalog":
+		if vs_cpu and not cpu_ready:
+			_begin_cpu_pick()  # corpus pick was in service of the CPU flow
+		else:
+			_open_builder()
+	elif action == "cpu_pick":
+		var spec: Variant = pipeline.read_json("cpu_P2.json")
+		if spec == null or not _apply_cpu_spec(spec):
+			_alert("CPU pick produced no usable spec")
+			return
+		# simulate the CPU's locked-in solo path so the human can aim at it
+		_pending_action = "cpu_preview"
+		pipeline.request({
+			"mode": "preview",
+			"tops": {"P2": pipeline.artifact_path("props_P2.json")},
+			"launches": [_launch_dict("P2")],
+			"t_max": 25.0,
+		})
+	elif action == "cpu_preview":
+		var traj: Variant = pipeline.read_json("preview_P2.json")
 		if traj != null:
-			preview_line.show_trajectory(traj, PLAYER_COLORS[player], Callable(Arena, "bowl_height"))
-	elif _pending_action == "match":
+			cpu_line.show_trajectory(traj, PLAYER_COLORS["P2"], Callable(Arena, "bowl_height"))
+		_refresh_setup_ui()
+	elif action.begins_with("preview_"):
+		var player := action.trim_prefix("preview_")
+		if state == State.SETUP and player == setup_player:
+			var traj: Variant = pipeline.read_json("preview_%s.json" % player)
+			if traj != null:
+				preview_line.show_trajectory(traj, PLAYER_COLORS[player], Callable(Arena, "bowl_height"))
+			_setup_widgets["live"].text = "the CPU locked in the red path — aim against it" \
+					if (vs_cpu and cpu_ready) else ""
+	elif action == "match":
 		var m: Variant = pipeline.read_json("match.json")
 		if m == null:
 			_alert("match.json missing")
 			return
 		match_data = m
 		_enter_battle()
-	_pending_action = ""
+	if _deferred_match and not pipeline.is_busy():
+		_deferred_match = false
+		_request_match()
 
 func _alert(msg: String) -> void:
 	var dlg := AcceptDialog.new()
@@ -507,6 +761,11 @@ func _enter_battle() -> void:
 	state = State.BATTLE
 	var traj: Dictionary = match_data["trajectory"]
 	playback.load_trajectory(traj)
+	# a decided match ends shortly after the decision — battle.py records the
+	# full match window, but nobody wants to watch two dead tops for minutes
+	var res: Variant = match_data.get("result")
+	if res is Dictionary and str(res.get("result")) in ["win", "draw"]:
+		playback.t_end = min(playback.t_end, float(res.get("t_end", playback.t_end)) + 5.0)
 	playback.speed = 1.0
 	playback.paused = false
 	playback.seek(0.0)
@@ -526,6 +785,8 @@ func _enter_battle() -> void:
 	cam_rig.follow_nodes = follow
 	arena.add_collision_markers(playback.collisions)
 	preview_line.clear()  # setup preview never bleeds into the battle
+	cpu_line.clear()
+	_clear_ghosts()
 	_show_only(battle_hud)
 	cam_rig.jump_to(Vector3.ZERO, 260.0)
 	if autopilot:
@@ -567,6 +828,17 @@ func _enter_result() -> void:
 	battle_hud.visible = true
 
 func _process(delta: float) -> void:
+	if state == State.SETUP:
+		_update_ghosts(delta)
+		# debounced latest-wins live preview: ~0.15s a sim, so this feels live
+		if _preview_wait > 0.0:
+			_preview_wait -= delta
+		if _preview_dirty and _preview_wait <= 0.0 and _pending_action == "" \
+				and not pipeline.is_busy() and setup[setup_player]["loaded"] \
+				and not autopilot:
+			_preview_dirty = false
+			_request_preview_silent()
+		return
 	if state != State.BATTLE and state != State.RESULT:
 		return
 	playback.advance(delta)

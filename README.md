@@ -22,9 +22,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 # derived stats (every number read from geometry — nothing is authored)
 .venv/bin/python sim/stats.py <folder>
 
-# the game (Godot 4.3+): hot-seat 1v1 — hidden setup with your own
-# trajectory preview, then a deterministic battle with slow-mo, free
-# camera, collision framing (N/P), and replays
+# the game (Godot 4.3+): hot-seat 1v1 or Battle-the-CPU — build a combo in
+# the visual part picker (or load a folder), watch your trajectory replot
+# live as you tweak the launch, then a deterministic battle with slow-mo,
+# free camera, collision framing (N/P), and replays. The CPU locks in first
+# and its path is shown — you aim against it.
 godot --path godot
 ```
 
@@ -38,6 +40,10 @@ Every unit has an objective, anti-gameable, headless gate — all currently PASS
 | `sim/score_collision.py` | Unit 2: contour contact, momentum sanity, spin-steal, mass asymmetry |
 | `sim/score_match.py` | Unit 3: ring-out/sleep-out, terminal mapping, replay determinism, BYO loading |
 | `sim/score_stats.py` | Unit 4: every displayed stat traceable to geometry |
+| `sim/score_drive.py` | bit-tip drive: spin converts to sustained travel by tip shape |
+| `sim/score_wall.py` | wall recoil: inelastic rim strikes that scrub spin |
+| `sim/score_stadium.py` | stadium physics: emergent orbits/spiral-in on a real sloped dish |
+| `sim/score_builder.py` | visual builder catalog + deterministic CPU pick + live-preview latency |
 
 ## Custom combos
 

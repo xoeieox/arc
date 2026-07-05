@@ -19,9 +19,17 @@ Request schema:
 Modes:
   setup   -> per top: props_<P>.json, stats_<P>.json, top_<P>.glb
   preview -> solo sim of ONE player's launch -> preview_<P>.json  (the player's
-             own trajectory line during aiming; the opponent never appears)
+             own trajectory line during aiming; the opponent never appears —
+             except the CPU's locked-in line, which the shell shows on purpose)
   match   -> full battle from the launch log -> match.json (result + trajectory
              + collision events)
+  catalog -> {"corpus": <folder>} scan a local corpus into the visual builder's
+             alphabetical part catalog + per-part thumbnail PNGs (builder.py)
+  build   -> {"player", "name", "blade", "ratchet", "bit"} assemble a combo
+             folder from catalog parts, then produce that player's setup
+             artifacts; incompatible pairings fail loudly (ok: false)
+  cpu_pick-> {"player", "seed"} seeded deterministic CPU combo + launch
+             (builder.cpu_build) -> cpu_<P>.json + that player's setup artifacts
 
 Always writes status.json {"ok": true/false, "error": ...} last, so the shell
 has a single completion signal. Exit 0 iff ok.
@@ -58,6 +66,25 @@ def launch_to_velocity(launch):
     return out
 
 
+def _setup_player(player, path, out_dir, match_mod, stats_mod):
+    """One player's setup artifacts: props_<P>.json, stats_<P>.json, top_<P>.glb."""
+    from precompute import export_glb
+    props = match_mod.load_top(path)  # loud BYO contract
+    with open(os.path.join(out_dir, f"props_{player}.json"), "w") as f:
+        json.dump(props, f)
+    block = stats_mod.compute_stats(props)
+    with open(os.path.join(out_dir, f"stats_{player}.json"), "w") as f:
+        json.dump(block, f, indent=2, sort_keys=True)
+    if os.path.isdir(os.path.expanduser(str(path))):
+        export_glb(os.path.expanduser(str(path)),
+                   os.path.join(out_dir, f"top_{player}.glb"))
+
+
+def _safe_name(raw, fallback):
+    keep = "".join(c for c in str(raw or "") if c.isalnum() or c in "_- ")
+    return keep.strip().replace(" ", "_") or fallback
+
+
 def run(request, out_dir):
     match_mod = _load("match")
     battle = _load("battle")
@@ -70,18 +97,42 @@ def run(request, out_dir):
     if mode == "setup":
         if not tops:
             raise match_mod.LoadError("setup request names no tops")
-        from precompute import export_glb
         for player, path in tops.items():
-            props = match_mod.load_top(path)  # loud BYO contract
-            with open(os.path.join(out_dir, f"props_{player}.json"), "w") as f:
-                json.dump(props, f)
-            block = stats_mod.compute_stats(props)
-            with open(os.path.join(out_dir, f"stats_{player}.json"), "w") as f:
-                json.dump(block, f, indent=2, sort_keys=True)
-            if os.path.isdir(os.path.expanduser(str(path))):
-                export_glb(os.path.expanduser(str(path)),
-                           os.path.join(out_dir, f"top_{player}.glb"))
+            _setup_player(player, path, out_dir, match_mod, stats_mod)
         return {"artifacts": sorted(os.listdir(out_dir))}
+
+    if mode == "catalog":
+        builder = _load("builder")
+        cat = builder.build_catalog(request.get("corpus"),
+                                    rescan=bool(request.get("rescan", False)))
+        return {"artifacts": [os.path.basename(builder.BUILDER_CATALOG_PATH)],
+                "counts": {k: len(cat[k]) for k in ("blades", "ratchets", "bits")}}
+
+    if mode == "build":
+        combo_mod = _load("combo")
+        player = str(request.get("player", "P1"))
+        name = _safe_name(request.get("name"), f"Custom_{player}")
+        combo_dir = combo_mod.build_combo(
+            request.get("blade"), request.get("bit"), name,
+            os.path.join(out_dir, "combos"),
+            ratchet_src=request.get("ratchet"), verbose=False)
+        _setup_player(player, combo_dir, out_dir, match_mod, stats_mod)
+        made = [f"props_{player}.json", f"stats_{player}.json", f"top_{player}.glb"]
+        return {"artifacts": [f for f in made
+                              if os.path.exists(os.path.join(out_dir, f))],
+                "combo_dir": combo_dir}
+
+    if mode == "cpu_pick":
+        builder = _load("builder")
+        player = str(request.get("player", "P2"))
+        spec_ = builder.cpu_build(builder.load_builder_catalog(),
+                                  int(request.get("seed", 0)),
+                                  os.path.join(out_dir, "combos"), player=player)
+        _setup_player(player, spec_["combo_dir"], out_dir, match_mod, stats_mod)
+        cpu_json = os.path.join(out_dir, f"cpu_{player}.json")
+        with open(cpu_json, "w") as f:
+            json.dump(spec_, f, indent=2)
+        return {"artifacts": [os.path.basename(cpu_json)], "cpu": spec_}
 
     if mode == "preview":
         launches = [launch_to_velocity(l) for l in request.get("launches", [])]
