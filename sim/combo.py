@@ -69,13 +69,63 @@ def _stl_meta(path):
     }
 
 
+def _scan_pool_layer(corpus_root):
+    """A 'pool' corpus keeps parts in flat top-level Blade/Ratchet/Bit dirs
+    (one shared bit/ratchet pool swapped across every blade) instead of
+    per-design Models/ folders — see sim/import_pool_corpus.py, which
+    normalizes such a corpus into this exact shape. Each Blade subfolder
+    becomes its own design entry; Ratchet/Bit become one shared pool entry."""
+    from analyze import infer_bit_tip
+
+    blade_root = os.path.join(corpus_root, "Blade")
+    ratchet_root = os.path.join(corpus_root, "Ratchet")
+    bit_root = os.path.join(corpus_root, "Bit")
+    if not any(os.path.isdir(p) for p in (blade_root, ratchet_root, bit_root)):
+        return []
+
+    entries = []
+    if os.path.isdir(blade_root):
+        for design in sorted(os.listdir(blade_root)):
+            dpath = os.path.join(blade_root, design)
+            if not os.path.isdir(dpath):
+                continue
+            stls = sorted(f for f in os.listdir(dpath) if f.lower().endswith(".stl"))
+            if stls:
+                entries.append({"name": design, "path": dpath,
+                                 "blades": [{"folder": dpath, "parts": stls}],
+                                 "bits": [], "ratchets": []})
+
+    pool = {"name": f"{os.path.basename(corpus_root.rstrip(os.sep))} (pool)",
+            "path": corpus_root, "blades": [], "bits": [], "ratchets": []}
+    if os.path.isdir(bit_root):
+        for f in sorted(os.listdir(bit_root)):
+            if not f.lower().endswith(".stl"):
+                continue
+            p = os.path.join(bit_root, f)
+            meta = _stl_meta(p)
+            meta.update({"file": p, "tip": infer_bit_tip(f)})
+            pool["bits"].append(meta)
+    if os.path.isdir(ratchet_root):
+        for f in sorted(os.listdir(ratchet_root)):
+            if not f.lower().endswith(".stl"):
+                continue
+            p = os.path.join(ratchet_root, f)
+            meta = _stl_meta(p)
+            meta.update({"file": p})
+            pool["ratchets"].append(meta)
+    if pool["bits"] or pool["ratchets"]:
+        entries.append(pool)
+    return entries
+
+
 def scan(corpus_root):
     """Walk the corpus for designs with Models/{Blade,Bit,Ratchet} component
     folders plus flat integrated designs; ratchet-named loose STLs anywhere in
-    a design folder are cataloged too. Writes runtime/part_catalog.json."""
+    a design folder are cataloged too. Also recognizes a top-level pool
+    layout (see _scan_pool_layer). Writes runtime/part_catalog.json."""
     from analyze import infer_bit_tip
 
-    designs = []
+    designs = _scan_pool_layer(corpus_root)
     for root, dirs, files in os.walk(corpus_root):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         entry = {"name": os.path.basename(root), "path": root,

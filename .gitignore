@@ -13,6 +13,11 @@ Community Designs/
 # real third-party part/brand names) — never bundled or shipped, see CLAUDE.md
 Calibration Data/
 
+# Real Beyblade X part STLs (Dustin's contribution, crosses over heavily
+# with Calibration Data/SwitchPro) — same IP-boundary rule, never bundled
+# or shipped, see CLAUDE.md
+Beyblade X STL/
+
 # Runtime artifacts derived from locally-loaded designs (props/stats/GLB/match
 # outputs for the Godot shell) — never bundled or shipped
 runtime/
