@@ -184,9 +184,17 @@ first (`numpy`, `trimesh`, `matplotlib`).
    refits: `K_LOBE_SPIN` 0.015->0.004, `K_LOBE_REST` 3.0->1.0, spin-steal now
    impulse-proportional (`K_STEAL_LEVER_MM` replaces time-rate `K_STEAL`) — changelog in
    `docs/unit-2-acceptance-criteria.md`, evidence in
-   `docs/handoffs/2026-07-06-contact-envelope-noise-and-rpm-ceiling-reply.md`. The
-   in-game rpm caps (Main.gd slider 1500-4500, `CPU_LAUNCH_RANGES` 2200-4200) are the
-   remaining 20k blockers — flagged as a separate UI/tuning follow-up. Keep pushing per
+   `docs/handoffs/2026-07-06-contact-envelope-noise-and-rpm-ceiling-reply.md`.
+   In-game rpm caps raised 2026-07-06 (the flagged follow-up): Main.gd spin slider
+   0-20000 rpm (default 8000 — competitive play runs 8-10k), `CPU_LAUNCH_RANGES`
+   spin_rpm 5000-14000 (casual-to-practiced band, still shy of the degenerate 0 and
+   expert-only 20k ends). Verified: preview round-trip 0.12-0.14s at 20k rpm (single-
+   body sims never contact-gate, so the crit-5 budget holds untouched); 0-rpm launch
+   degrades gracefully (instant topple, no crash); headless Tier-0 match ladder
+   3k/8k/14k/20k all resolve by topple with rpm buying mobility (path 19m->49m, mean
+   orbit radius 84->128mm) and fewer-but-bigger hits (94->17 collisions); match sim
+   cost at the extremes runs 1.1-2.6x realtime, so the busy panel can sit ~30-60s on
+   a 20k-rpm match — cosmetic follow-up if it ever matters. Keep pushing per
    `docs/playable-state-scope.md`; anything on that doc's out-of-scope list needs a
    human check-in first.
 

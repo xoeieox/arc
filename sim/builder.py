@@ -44,7 +44,7 @@ CPU_LAUNCH_RANGES = {
     "angle_deg": (-180.0, 180.0),   # position around the rim
     "aim_off_deg": (-60.0, 60.0),   # aim relative to straight-inward
     "power_mm_s": (100.0, 220.0),
-    "spin_rpm": (2200.0, 4200.0),
+    "spin_rpm": (5000.0, 14000.0),
 }
 CPU_SPAWN_R = 90.0  # rim launch radius, same constant the shell uses
 

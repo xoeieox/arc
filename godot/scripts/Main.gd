@@ -46,9 +46,9 @@ var _deferred_match: bool = false    # lock-in pressed while a preview ran
 # per-player setup state (launch params live here until the match request)
 var setup: Dictionary = {
 	"P1": {"path": "", "loaded": false, "angle_deg": 180.0, "aim_deg": 0.0,
-			"power": 140.0, "spin_rpm": 3000.0, "spin_dir": 1.0},
+			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0},
 	"P2": {"path": "", "loaded": false, "angle_deg": 0.0, "aim_deg": 180.0,
-			"power": 140.0, "spin_rpm": 3000.0, "spin_dir": 1.0},
+			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0},
 }
 
 # ---- UI nodes (built in code) ----
@@ -294,7 +294,7 @@ func _build_setup_panel() -> void:
 	_setup_widgets["angle"] = _add_slider(box, "Launch position (deg around rim)", -180.0, 180.0, 1.0)
 	_setup_widgets["aim"] = _add_slider(box, "Aim (deg)", -180.0, 180.0, 1.0)
 	_setup_widgets["power"] = _add_slider(box, "Power (mm/s)", 60.0, 300.0, 5.0)
-	_setup_widgets["rpm"] = _add_slider(box, "Spin (RPM)", 1500.0, 4500.0, 50.0)
+	_setup_widgets["rpm"] = _add_slider(box, "Spin (RPM)", 0.0, 20000.0, 100.0)
 
 	var dir_check := CheckButton.new()
 	dir_check.text = "Reverse spin (CW)"
