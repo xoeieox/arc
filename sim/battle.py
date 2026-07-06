@@ -83,6 +83,7 @@ class Body:
             raise ValueError(f"body {body_id}: props has no r_env contour")
         self.r_env = [float(v) for v in r_env]
         self.n_env = len(self.r_env)
+        self.r_max = max(self.r_env)  # broad-phase reach (contact gate)
 
         # Seed state (segment semantics: any state, not necessarily at-rest t=0)
         self.x = float(launch.get("x", 0.0))
@@ -211,7 +212,6 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     K_LOBE_REST = _param(params, "K_LOBE_REST", 1.2)
     MU = _param(params, "MU_CONTACT", 0.25)
     LAMBDA = _param(params, "LAMBDA_REG_MM_S", 5.0)
-    K_STEAL = _param(params, "K_STEAL", 0.6)
     STEAL_EFF = _param(params, "K_STEAL_EFF", 0.8)
     BETA_DEPEN = _param(params, "BETA_DEPEN", 0.4)
     K_LOBE_SPIN = _param(params, "K_LOBE_SPIN", 0.0)
@@ -304,7 +304,13 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     b2.y += corr * ny * (1.0 - w1)
 
     # --- gear-mesh spin-steal: faster |spin| donates to slower, capped by the
-    # donor's pre-contact angular momentum for this contact event ---
+    # donor's pre-contact angular momentum for this contact event.
+    # Impulse-proportional (2026-07-06): angular impulse = lever * normal
+    # impulse J, because torque and normal force integrate over the same
+    # contact window — the old time-rate form (K_STEAL per second of overlap)
+    # was implicitly calibrated to the artificially long penetrations of
+    # coarse 4ms substeps and integrated to ~zero once contact-gated substep
+    # refinement resolved encounters at their real (sub-ms) duration. ---
     key = frozenset((b1.id, b2.id))
     fast, slow = (b1, b2) if abs(b1.spin) >= abs(b2.spin) else (b2, b1)
     if key not in contact_budget:
@@ -312,9 +318,8 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
                                "transferred": 0.0}
     budget = contact_budget[key]
     dL = 0.0
-    if budget["donor"] == fast.id and abs(fast.spin) > abs(slow.spin):
-        DT_SUB = _param(params, "DT_SUB", params.DT)
-        dL = K_STEAL * (abs(fast.spin) - abs(slow.spin)) * min(fast.I_spin, slow.I_spin) * DT_SUB
+    if J > 0.0 and budget["donor"] == fast.id and abs(fast.spin) > abs(slow.spin):
+        dL = _param(params, "K_STEAL_LEVER_MM", 0.2) * J
         dL = min(dL, budget["L_pre"] - budget["transferred"])
         if dL > 0.0:
             budget["transferred"] += dL
@@ -348,7 +353,19 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     """
     DT = params.DT
     DT_SUB = _param(params, "DT_SUB", 0.004)
-    n_sub = max(1, int(round(DT / DT_SUB)))
+    n_sub_base = max(1, int(round(DT / DT_SUB)))
+    # Contact-gated substep refinement (2026-07-06, the RPM-ceiling fix): a
+    # frame where any live pair could touch runs at a spin-resolving substep
+    # (rotation per substep <= CONTACT_ROT_MAX_DEG), so collision outcomes
+    # converge at ANY launch rpm instead of aliasing across the contour above
+    # ~4000 rpm. Frames with no possible contact — including every single-body
+    # sim, so the live launch preview's latency budget is untouched — keep the
+    # coarse base substep. Gating is purely state-dependent (positions,
+    # velocities, spin), so replay determinism is preserved.
+    ROT_CAP_RAD = math.radians(_param(params, "CONTACT_ROT_MAX_DEG", 2.0))
+    N_SUB_CONTACT_MAX = int(_param(params, "N_SUB_CONTACT_MAX", 2400))
+    GATE_MARGIN_MM = _param(params, "CONTACT_GATE_MARGIN_MM", 10.0)
+    n_sub = n_sub_base
     dt_sub = DT / n_sub
     params.DT_SUB = dt_sub
 
@@ -378,9 +395,34 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     events = []
     wall_strikes = []
     contact_budget = {}
+    K_GRV_DAMP = _param(params, "K_GRV_DAMP", 0.35)
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
     drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
-    grv_decay = math.exp(-_param(params, "K_GRV_DAMP", 0.35) * dt_sub)
+    grv_decay = math.exp(-K_GRV_DAMP * dt_sub)
+
+    def frame_n_sub(live):
+        """Substeps for this frame: coarse unless some live pair could touch
+        within the frame (surface gap < margin + combined travel), then enough
+        that no body rotates more than ROT_CAP_RAD per substep."""
+        gated = False
+        for i in range(len(live)):
+            for j in range(i + 1, len(live)):
+                b1, b2 = live[i], live[j]
+                d = math.hypot(b2.x - b1.x, b2.y - b1.y)
+                v1 = math.hypot(b1.vx_imp + b1.vx_drv + b1.vx_grv,
+                                b1.vy_imp + b1.vy_drv + b1.vy_grv)
+                v2 = math.hypot(b2.vx_imp + b2.vx_drv + b2.vx_grv,
+                                b2.vy_imp + b2.vy_drv + b2.vy_grv)
+                if d - (b1.r_max + b2.r_max) < GATE_MARGIN_MM + (v1 + v2) * DT:
+                    gated = True
+                    break
+            if gated:
+                break
+        if not gated:
+            return n_sub_base
+        spin_max = max(abs(b.spin) for b in live)
+        n_fine = int(math.ceil(DT * spin_max / ROT_CAP_RAD)) if spin_max > 0 else 1
+        return max(n_sub_base, min(n_fine, N_SUB_CONTACT_MAX))
 
     def a_tip_of(b):
         """Effective contact lever [mm]: a flat rides its rim at any lean; a
@@ -413,6 +455,15 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
             })
         if istep == n_steps:
             break
+
+        new_n_sub = frame_n_sub([b for b in active if b.alive])
+        if new_n_sub != n_sub:
+            n_sub = new_n_sub
+            dt_sub = DT / n_sub
+            params.DT_SUB = dt_sub  # _resolve_contact's steal budget reads this
+            imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
+            drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
+            grv_decay = math.exp(-K_GRV_DAMP * dt_sub)
 
         for _ in range(n_sub):
             live = [b for b in active if b.alive]
@@ -617,6 +668,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
             t += dt_sub
         t = round(t_start + (istep + 1) * DT, 6)
 
+    params.DT_SUB = DT / n_sub_base  # record the configured base, not the last frame's gate
     traj = {
         "schema": 2,
         "t_start": t_start,

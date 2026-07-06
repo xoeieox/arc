@@ -118,3 +118,49 @@ launch speed): before, knockback speed-change was a tight 297-338 mm/s band with
 ring-outs; after, 88-630 mm/s with 7/24 ring-outs (up to 12/24 when one top also has a
 real RPM edge) — hit outcomes are now genuinely phase- and RPM-dependent, not just a
 function of closing speed. All 5 criteria + both self-tests still pass.
+
+---
+
+## Changelog — 2026-07-06: contact-envelope band-limit + contact-gated substep
+## refinement (the 0-20,000 rpm pass)
+
+Two changes landed together; both trace to
+`docs/handoffs/2026-07-06-contact-envelope-noise-and-rpm-ceiling.md`.
+
+**1. Band-limited contour extraction (`sim/analyze.py`, `R_ENV_HARMONICS_MAX=24`).**
+The raw per-degree max collapsed all Z-heights with zero smoothing, so internal CAD
+ribbing manufactured phantom teeth (Reference B read 18 lobes for 4 real scroll wings;
+one corpus attacker read 41+), inflating slope content and making high-RPM collision
+outcomes a resolution artifact. Full rationale and treatment selection in CLAUDE.md's
+Tier-0 changelog. Against the corrected contours alone (still at the old fixed 4ms
+substep), all 5 criteria passed with no constant changes ("contour matters": 57% vs
+the 15% floor).
+
+**2. Contact-gated substep refinement (`sim/battle.py` + `sim/params.py`).** Frames
+where two live bodies could touch now run at a spin-resolving substep
+(`CONTACT_ROT_MAX_DEG=1.0`, ceiling `N_SUB_CONTACT_MAX=2400`); all other frames —
+including every single-body sim, so the live launch preview's latency budget is
+untouched — keep the coarse `DT_SUB` base. Gating is purely state-dependent, so replay
+determinism is preserved. Measured (episode-summed first-encounter impulse, 32
+golden-angle phase pairs, Tier-0 pair): the shipped 1-degree cap matches a 2x-refined
+reference within 0.6% at 3k/10k/20k rpm with CV 0.03-0.15, vs a -24%-biased mean at
+the old 72 deg/substep and pure aliasing noise above ~4k rpm. Cost: a 20s default
+battle runs 13.9x realtime at 3k rpm, 5.5x at 20k.
+
+Refinement changed what the gate's scenario actually resolves, so two mechanisms were
+honestly refit rather than just re-run (the expected outcome per the handoff):
+
+- `K_LOBE_SPIN` 0.015 -> 0.004, `K_LOBE_REST` 3.0 -> 1.0. Grazing-touch contact
+  detection strikes tooth *faces* systematically (the old coarse sampling hit them
+  only by luck), so the same gains ran hotter and blew crit1's restitution bound
+  (v_rel_n 288 -> 457 mm/s). The refit re-lands crit1 with 11% headroom while keeping
+  crit4's contour differentiation at 31%.
+- Spin-steal is now impulse-proportional (`K_STEAL_LEVER_MM=0.2` replaces the
+  time-rate `K_STEAL=0.6`/s): refinement resolves encounters at their real sub-ms
+  duration, so a per-second-of-overlap rate — implicitly calibrated to the artificially
+  long penetrations of 4ms substeps — integrated to ~zero and failed crit2. Angular
+  impulse = lever x normal impulse J is resolution-independent (torque and normal
+  force integrate over the same contact window); directional/budget semantics are
+  unchanged.
+
+All 5 criteria + self-tests pass at the final configuration, as do the other 7 gates.

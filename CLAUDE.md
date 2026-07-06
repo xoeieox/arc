@@ -77,26 +77,40 @@ commit messages. See `Calibration Data/SwitchPro/README.md` for what each sheet 
 
 ## Tier-0 reference numbers (do not author these — read from geometry)
 
-Established 2026-06-30 via combo analysis (`sim/analyze.py`, the properties analyzer):
+Established 2026-06-30 via combo analysis (`sim/analyze.py`, the properties analyzer);
+re-derived 2026-07-06 after the contact-envelope band-limit fix (changelog below):
 
 ```
                     PagodaCalm    THE FIST
-  parts                    4           4
-  total mass            44.6g       101.5g
-  I_spin             1.568e+04   4.720e+04 g*mm^2
-  roundness              0.060       0.113
-  contact lobes              8          18
-  COM height ratio       0.242       0.285
-  bit tip                 flat        flat
+  parts                    4           3
+  total mass            44.6g        99.6g
+  I_spin             1.568e+04   4.716e+04 g*mm^2
+  roundness              0.057       0.107
+  contact lobes              8           5
+  COM height ratio       0.239       0.279
+  bit tip                 flat     unknown
 ```
 
 PagodaCalm = light grounded smooth defender. THE FIST = heavy spiky high-stamina attacker.
 Archetype separation is clean. These numbers are the ground truth for sim parameter tuning.
 
 Note (2026-07-03): THE FIST's local folder now holds only 3 STLs — its bit STL went
-missing after the table above was derived (hence 4 parts / 101.5 g / flat bit there vs.
+missing after the original 4-part table was derived (4 parts / 101.5 g / flat bit then vs.
 3 parts / 99.6 g / bit unknown from today's geometry; all sim-relevant props agree within
-~2%). The checked-in Reference B fixture (`props_ref_b.json`) is the 3-part derivation.
+~2%). The table above and the checked-in Reference B fixture (`props_ref_b.json`) are the
+3-part derivation.
+
+Changelog 2026-07-06 — contact-envelope band-limit: `r_theta_envelope` now keeps only
+circular harmonics 0-24 of the 360-bin contour (`R_ENV_HARMONICS_MAX` in
+`sim/analyze.py`). The raw per-degree max collapsed every Z-height with zero smoothing,
+so internal CAD ribbing manufactured phantom teeth (THE FIST read 18 lobes for what is
+visibly 4 scroll wings; a corpus attacker read 41+). PagodaCalm's genuine 8-tooth crown
+is unchanged by the fix — that invariance, plus lobe-count stability across cutoff
+choices, is how the treatment was selected (Z-band restriction measured *worse*:
+fewer vertices per bin = a more jagged max; moving-average/Gaussian smoothing erode the
+clean reference's roundness). Because `battle.py` consumes this exact array for contact,
+the fix also hard-bounds the contour's angular frequency content — the enabler for
+high-RPM collision convergence (the 0-20,000 rpm launcher target).
 
 `sim/analyze.py` is the properties analyzer: point it at one or more combo folders
 (each a directory of STL parts) and it derives mass, I_spin, COM height ratio, and the
@@ -162,8 +176,19 @@ first (`numpy`, `trimesh`, `matplotlib`).
    failure — changelogs in `docs/stadium-acceptance-criteria.md` and
    `docs/wall-recoil-acceptance-criteria.md` cover the geometry and the knock-on retunes
    (spawn radius, tilt/profile constants, one widened energy-honesty tolerance with a
-   documented root cause). Keep pushing per `docs/playable-state-scope.md`; anything on
-   that doc's out-of-scope list needs a human check-in first.
+   documented root cause). RPM-ceiling pass LANDED 2026-07-06 (all 8 gates green):
+   contact-envelope band-limit in `analyze.py` (see Tier-0 changelog above) +
+   contact-gated substep refinement in `battle.py` (`CONTACT_ROT_MAX_DEG`; single-body
+   sims/preview never gate) — collision impulse distributions now converge 0-20,000 rpm
+   (shipped vs 2x-refined within 0.6%; 20s battle at 20k rpm = 5.5x realtime); honest
+   refits: `K_LOBE_SPIN` 0.015->0.004, `K_LOBE_REST` 3.0->1.0, spin-steal now
+   impulse-proportional (`K_STEAL_LEVER_MM` replaces time-rate `K_STEAL`) — changelog in
+   `docs/unit-2-acceptance-criteria.md`, evidence in
+   `docs/handoffs/2026-07-06-contact-envelope-noise-and-rpm-ceiling-reply.md`. The
+   in-game rpm caps (Main.gd slider 1500-4500, `CPU_LAUNCH_RANGES` 2200-4200) are the
+   remaining 20k blockers — flagged as a separate UI/tuning follow-up. Keep pushing per
+   `docs/playable-state-scope.md`; anything on that doc's out-of-scope list needs a
+   human check-in first.
 
 ---
 

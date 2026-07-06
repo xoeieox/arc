@@ -25,6 +25,22 @@ DENSITIES = {"steel": 7.85e-3, "plastic": 1.20e-3}  # g/mm^3
 
 NBINS = 360
 
+# Contact-envelope band-limit (2026-07-06). The raw per-degree envelope takes
+# the max vertex radius at ANY height with zero smoothing, so internal
+# ribbing/spoke detail from the source CAD manufactures high-frequency "teeth"
+# that the real silhouette doesn't have (measured: THE FIST reported 18 lobes
+# for 4 scroll wings, Dran Buster 41+ for ~12 real features; PagodaCalm's
+# genuine 8-tooth gear crown was already clean). Keeping circular harmonics
+# 0..R_ENV_HARMONICS_MAX strips that noise while leaving a true up-to-24-lobe
+# contour intact, and — because battle.py consumes this exact array for
+# contact — bounds the contour's angular frequency content, which is what
+# makes the collision integrator's required substep rotation a known quantity
+# at any RPM instead of scaling with mesh noise. Chosen over moving-average /
+# Gaussian smoothing (both erode the clean reference's roundness and give
+# non-monotonic lobe counts vs window size) and over Z-band restriction
+# (measured worse: fewer vertices per bin = a *more* jagged max).
+R_ENV_HARMONICS_MAX = 24
+
 METAL_KEYWORDS = {
     "metal", "steel", "iron", "brass", "copper",
     "aluminum", "aluminium", "alum",
@@ -130,8 +146,20 @@ def spin_axis_from_inertia(I):
     return V[:, 2], w          # max moment axis, all moments
 
 
+def band_limit_envelope(r_env, h_max=None):
+    """Keep circular harmonics 0..h_max of a closed 360-bin contour (see
+    R_ENV_HARMONICS_MAX above). Applied before the roundness/lobes stats AND
+    before r_env is saved to props.json — battle.py's contact must consume
+    the same de-noised contour, not just the printed numbers."""
+    if h_max is None:
+        h_max = R_ENV_HARMONICS_MAX
+    F = np.fft.rfft(r_env)
+    F[h_max + 1:] = 0.0
+    return np.fft.irfft(F, n=len(r_env))
+
+
 def r_theta_envelope(meshes, com, axis):
-    """Max radius per angle bin in the plane perpendicular to the spin axis."""
+    """Band-limited max radius per angle bin, perpendicular to the spin axis."""
     ref = np.array([1.0, 0, 0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1, 0])
     e1 = np.cross(axis, ref); e1 /= np.linalg.norm(e1)
     e2 = np.cross(axis, e1)
@@ -148,7 +176,7 @@ def r_theta_envelope(meshes, com, axis):
         good = r_env > 0
         x = np.arange(NBINS)
         r_env = np.interp(x, x[good], r_env[good])
-    return r_env
+    return band_limit_envelope(r_env)
 
 
 def tip_metrics(bit_meshes):

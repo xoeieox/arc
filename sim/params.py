@@ -136,12 +136,26 @@ WALL_SCRUB_CAP = 0.05      # max |spin| fraction scrubbed per strike
 # Collision (Unit 2, sim/battle.py) — phenomenological, tuned against
 # sim/score_collision.py's gate; see docs/unit-2-acceptance-criteria.md
 E_RESTITUTION = 0.55       # normal restitution (<=1; criterion 1 enforces)
-K_LOBE_REST = 3.0          # restitution boost from contour slope (0 for circle)
+K_LOBE_REST = 1.0          # restitution boost from contour slope (0 for circle).
+                           # Refit 2026-07-06 (was 3.0): contact-gated substep
+                           # refinement detects contact at grazing touch, where
+                           # the bearing is systematically a tooth's advancing
+                           # face — the coarse-dt sampling this was fit against
+                           # hit tooth faces only by luck, so the old value
+                           # now blew crit1's restitution bound on every strike
 MU_CONTACT = 0.25          # tangential contact friction coefficient
 LAMBDA_REG_MM_S = 5.0      # slip-velocity regularizer (brief §6: no v=0 blowup)
-K_STEAL = 0.6              # gear-mesh spin-steal rate (1/s, faster->slower)
+K_STEAL_LEVER_MM = 0.2     # gear-mesh spin-steal lever (mm): angular impulse
+                           # transferred faster->slower = lever * normal
+                           # impulse J. Replaced the old time-rate K_STEAL
+                           # (1/s of overlap) 2026-07-06: contact-gated substep
+                           # refinement resolves encounters at their real
+                           # sub-ms duration, so a per-second rate integrated
+                           # to ~zero — impulse-proportional transfer is
+                           # resolution-independent (torque and normal force
+                           # integrate over the same contact window)
 K_STEAL_EFF = 0.8          # receiver efficiency of stolen angular momentum
-K_LOBE_SPIN = 0.015        # gear-tooth strike gain: a lobed contour's rim
+K_LOBE_SPIN = 0.004        # gear-tooth strike gain: a lobed contour's rim
                            # material carries real velocity along the contact
                            # normal (capped at |spin*r|, see battle.py) that
                            # was previously invisible to the impulse — this is
@@ -150,11 +164,15 @@ K_LOBE_SPIN = 0.015        # gear-tooth strike gain: a lobed contour's rim
                            # also makes hit outcomes rotational-phase
                            # dependent (sometimes a lobe is receding, not
                            # advancing, at the contact instant) — real
-                           # variance, not a bug. Ceiling here (vs
-                           # score_collision.py's default scenario) is ~0.02:
-                           # above it crit1's restitution bound (v_rel_n
-                           # growth <=1.05x) starts to fail; landed at 0.015
-                           # for margin (12% headroom to the bound)
+                           # variance, not a bug. Refit 2026-07-06 (was 0.015,
+                           # 12% headroom at the old coarse substep): grazing-
+                           # touch contact detection under substep refinement
+                           # strikes tooth faces systematically, so the
+                           # per-strike lobe bonus runs hotter at the same
+                           # gain. 0.004 x K_LOBE_REST=1.0 re-lands crit1's
+                           # restitution bound with 11% headroom on the
+                           # canonical scenario, keeping crit4's contour
+                           # differentiation at 31% (floor: 15%)
 K_LOBE_SPIN_DRAIN = 0.5    # spin payment for the gear-tooth bonus (scaled via
                            # I_spin, capped by LOBE_SPIN_DRAIN_CAP below),
                            # charged ONLY to the faster-spinning body of the
@@ -173,7 +191,31 @@ K_IMP_DAMP = 0.5           # impulse-velocity floor-friction decay (1/s) —
                            # glides (tip slip is spin-dominated), and the dish
                            # now recovers knockback via gravity instead of
                            # velocity decay doing all the work
-DT_SUB = 0.004             # collision substep (s); DT/DT_SUB substeps per emit
+DT_SUB = 0.004             # base collision substep (s); DT/DT_SUB substeps per
+                           # emit on frames where no contact is possible
+# Contact-gated substep refinement (2026-07-06, the 0-20,000 rpm enabler; see
+# docs/handoffs/2026-07-06-contact-envelope-noise-and-rpm-ceiling.md). Frames
+# where two live bodies could touch run at a spin-resolving substep instead of
+# DT_SUB: no body rotates more than CONTACT_ROT_MAX_DEG per substep, so the
+# contact model samples the (band-limited, max 24-harmonic) contour without
+# aliasing at any launch rpm. Phase-sweep convergence data (episode-summed
+# first-encounter impulse, 16 golden-angle phase pairs, Tier-0 pair): at
+# 2 deg/substep the impulse distribution's mean sits within a few % of the
+# dt->0 limit at 3k-20k rpm, vs -24% at the old fixed 72 deg/substep (3000
+# rpm) and pure aliasing noise above ~4k. Single-body sims (live preview!)
+# never gate, so preview latency is untouched; a 20k-rpm frame in contact
+# costs ~1200 substeps, bounded by N_SUB_CONTACT_MAX.
+CONTACT_ROT_MAX_DEG = 1.0  # max per-substep rotation while contact is possible.
+                           # Measured (N=64 phase sweeps, Tier-0 pair): at 10k
+                           # rpm the episode-impulse mean at 0.94 deg/substep
+                           # sits within 1.3% of a 2x-finer reference, while
+                           # 1.9 deg is still -12% biased — 1 deg is where the
+                           # distribution genuinely stops moving
+N_SUB_CONTACT_MAX = 2400   # hard ceiling on per-frame substeps: exactly covers
+                           # 1 deg/substep at the 20,000 rpm target (and is the
+                           # cost bound if a scripted launch goes wilder)
+CONTACT_GATE_MARGIN_MM = 10.0  # broad-phase slack: gate on when surface gap <
+                           # margin + both bodies' travel this frame
 
 # Simulation
 DT = 0.02
