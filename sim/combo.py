@@ -17,8 +17,16 @@ Usage:
     python sim/combo.py scan   [--corpus "Community Designs"]
     python sim/combo.py list   [--bits] [--blades] [--ratchets]
     python sim/combo.py build --blade <design-or-Blade-folder> --bit <bit .stl>
-                              [--ratchet <ratchet .stl>] --name MyCombo
-                              [--out-root runtime/combos]
+                              [--ratchet <ratchet .stl[,ratchet2.stl,...]>]
+                              --name MyCombo [--out-root runtime/combos]
+
+`scan --corpus <folder>` also accepts a raw category-pool corpus straight off
+disk (e.g. a real "Beyblade X STL" drop: top-level Blade/Ratchet/Bit dirs of
+hobbyist CAD exports) — if those dirs still hold .obj rather than .stl, scan
+auto-normalizes them via sim/import_pool_corpus.py into <corpus>/_normalized
+(mm units, Z spin axis) before cataloging, so pointing at the folder Dustin
+hands you is enough; no separate manual conversion step. --pool-scale/
+--pool-y-up tune that one-time conversion (defaults match the real corpus).
 
 `build` output is a normal combo folder — the whole existing pipeline
 (precompute, stats, GLB export, matches, the Godot folder picker) consumes it
@@ -34,6 +42,7 @@ never silently nothing.
 """
 import sys
 import os
+import re
 import json
 import shutil
 import argparse
@@ -69,17 +78,103 @@ def _stl_meta(path):
     }
 
 
-def _scan_pool_layer(corpus_root):
+def _ensure_stl_pool(corpus_root, scale=100.0, y_up=True):
+    """A raw pool corpus (e.g. the real "Beyblade X STL" drop) keeps its
+    Blade/Ratchet/Bit dirs as hobbyist CAD exports (.obj, wrong unit scale,
+    often Y-up) rather than ready-to-simulate STL. Auto-normalize such a
+    corpus via sim/import_pool_corpus.py into <corpus_root>/_normalized
+    (mm units, Z spin axis, material tags preserved) and return that dir;
+    an already-STL corpus (or one with no top-level Blade/Ratchet/Bit at
+    all, e.g. CrazyAries) passes through untouched. Idempotent: skips
+    re-converting any category whose normalized output already exists, so
+    repeat scans of an already-normalized corpus cost nothing."""
+    cats = [c for c in ("Blade", "Ratchet", "Bit")
+            if os.path.isdir(os.path.join(corpus_root, c))]
+    if not cats:
+        return corpus_root
+
+    dest_root = os.path.join(corpus_root, "_normalized")
+    needs_convert = {}
+    for cat in cats:
+        src = os.path.join(corpus_root, cat)
+        files = [f for f in os.listdir(src) if not f.startswith(".")]
+        if not any(f.lower().endswith(".obj") for f in files):
+            continue  # already STL (or empty) — nothing to convert
+        dest = os.path.join(dest_root, cat)
+        if os.path.isdir(dest) and os.listdir(dest):
+            continue  # already normalized from a prior scan
+        needs_convert[cat] = src
+
+    if not needs_convert:
+        if os.path.isdir(dest_root) and any(
+                os.path.isdir(os.path.join(dest_root, c)) for c in cats):
+            return dest_root
+        return corpus_root
+
+    ipc = _load("import_pool_corpus")
+    for cat, src in needs_convert.items():
+        dest = os.path.join(dest_root, cat)
+        if cat == "Blade":
+            n_designs, n_parts = ipc.import_blade(src, dest, scale, y_up)
+            print(f"pool-normalize: {cat} -> {n_designs} designs, {n_parts} parts ({dest})")
+        else:
+            n = ipc.import_flat(src, dest, scale, y_up)
+            print(f"pool-normalize: {cat} -> {n} parts ({dest})")
+    return dest_root
+
+
+_STRIP_MATERIAL_TAG_RE = re.compile(r"_metal$", re.IGNORECASE)
+
+
+def _scan_flat_pool_category(root, ipc, tip_fn=None):
+    """Group a flat pool category dir ('Name (n).stl', possibly material-
+    tagged) into one catalog entry per design name. Multiple numbered files
+    sharing a Name are physical parts of ONE named part (e.g. real-world
+    ratchet "M-85" ships as 2 STL pieces) — not separate selectable items —
+    per the "(n)" convention import_pool_corpus.py already uses for Blade.
+    The '_metal' tag import_flat appends isn't part of that grouping key,
+    so it's stripped before grouping (never before material inference,
+    which stays filename-based via analyze.infer_material)."""
+    groups = {}
+    for f in sorted(os.listdir(root)):
+        if not f.lower().endswith(".stl"):
+            continue
+        stem = os.path.splitext(f)[0]
+        core = _STRIP_MATERIAL_TAG_RE.sub("", stem)
+        name, n = ipc._design_group(core)
+        groups.setdefault(name, []).append((n, f))
+
+    out = []
+    for name, items in sorted(groups.items()):
+        files = [os.path.join(root, f) for _, f in sorted(items)]
+        metas = [_stl_meta(p) for p in files]
+        entry = {
+            "name": name, "files": files, "file": files[0],
+            "z_min": min(m["z_min"] for m in metas),
+            "z_max": max(m["z_max"] for m in metas),
+            "r_max": max(m["r_max"] for m in metas),
+        }
+        if tip_fn is not None:
+            entry["tip"] = tip_fn(os.path.basename(files[0]))
+        out.append(entry)
+    return out
+
+
+def _scan_pool_layer(corpus_root, pool_scale=100.0, pool_y_up=True):
     """A 'pool' corpus keeps parts in flat top-level Blade/Ratchet/Bit dirs
     (one shared bit/ratchet pool swapped across every blade) instead of
     per-design Models/ folders — see sim/import_pool_corpus.py, which
-    normalizes such a corpus into this exact shape. Each Blade subfolder
-    becomes its own design entry; Ratchet/Bit become one shared pool entry."""
+    normalizes such a corpus into this exact shape (auto-invoked here when
+    the corpus is still raw OBJ). Each Blade subfolder becomes its own
+    design entry; Ratchet/Bit become one shared pool entry, grouped by
+    name so a multi-STL-piece part stays one selectable item."""
     from analyze import infer_bit_tip
+    ipc = _load("import_pool_corpus")
 
-    blade_root = os.path.join(corpus_root, "Blade")
-    ratchet_root = os.path.join(corpus_root, "Ratchet")
-    bit_root = os.path.join(corpus_root, "Bit")
+    stl_root = _ensure_stl_pool(corpus_root, scale=pool_scale, y_up=pool_y_up)
+    blade_root = os.path.join(stl_root, "Blade")
+    ratchet_root = os.path.join(stl_root, "Ratchet")
+    bit_root = os.path.join(stl_root, "Bit")
     if not any(os.path.isdir(p) for p in (blade_root, ratchet_root, bit_root)):
         return []
 
@@ -95,37 +190,27 @@ def _scan_pool_layer(corpus_root):
                                  "blades": [{"folder": dpath, "parts": stls}],
                                  "bits": [], "ratchets": []})
 
-    pool = {"name": f"{os.path.basename(corpus_root.rstrip(os.sep))} (pool)",
-            "path": corpus_root, "blades": [], "bits": [], "ratchets": []}
+    pool_label = os.path.basename(corpus_root.rstrip(os.sep))
+    pool = {"name": f"{pool_label} (pool)",
+            "path": stl_root, "blades": [], "bits": [], "ratchets": []}
     if os.path.isdir(bit_root):
-        for f in sorted(os.listdir(bit_root)):
-            if not f.lower().endswith(".stl"):
-                continue
-            p = os.path.join(bit_root, f)
-            meta = _stl_meta(p)
-            meta.update({"file": p, "tip": infer_bit_tip(f)})
-            pool["bits"].append(meta)
+        pool["bits"] = _scan_flat_pool_category(bit_root, ipc, infer_bit_tip)
     if os.path.isdir(ratchet_root):
-        for f in sorted(os.listdir(ratchet_root)):
-            if not f.lower().endswith(".stl"):
-                continue
-            p = os.path.join(ratchet_root, f)
-            meta = _stl_meta(p)
-            meta.update({"file": p})
-            pool["ratchets"].append(meta)
+        pool["ratchets"] = _scan_flat_pool_category(ratchet_root, ipc)
     if pool["bits"] or pool["ratchets"]:
         entries.append(pool)
     return entries
 
 
-def scan(corpus_root):
+def scan(corpus_root, pool_scale=100.0, pool_y_up=True):
     """Walk the corpus for designs with Models/{Blade,Bit,Ratchet} component
     folders plus flat integrated designs; ratchet-named loose STLs anywhere in
     a design folder are cataloged too. Also recognizes a top-level pool
-    layout (see _scan_pool_layer). Writes runtime/part_catalog.json."""
+    layout, auto-normalizing it from raw OBJ if needed (see _scan_pool_layer /
+    _ensure_stl_pool). Writes runtime/part_catalog.json."""
     from analyze import infer_bit_tip
 
-    designs = _scan_pool_layer(corpus_root)
+    designs = _scan_pool_layer(corpus_root, pool_scale=pool_scale, pool_y_up=pool_y_up)
     for root, dirs, files in os.walk(corpus_root):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         entry = {"name": os.path.basename(root), "path": root,
@@ -200,12 +285,14 @@ def list_parts(show_bits, show_blades, show_ratchets=False):
                 lines.append(f"    blade set: {len(b['parts'])} parts  ({os.path.relpath(b['folder'], cat['corpus'])})")
         if show_bits and d["bits"]:
             for b in d["bits"]:
+                parts_note = f" ({len(b['files'])} parts)" if len(b.get("files") or []) > 1 else ""
                 lines.append(f"    bit: {os.path.basename(b['file']):28s} tip={b['tip']:8s} "
-                             f"z=[{b['z_min']},{b['z_max']}] r={b['r_max']}")
+                             f"z=[{b['z_min']},{b['z_max']}] r={b['r_max']}{parts_note}")
         if show_ratchets and d.get("ratchets"):
             for r in d["ratchets"]:
+                parts_note = f" ({len(r['files'])} parts)" if len(r.get("files") or []) > 1 else ""
                 lines.append(f"    ratchet: {os.path.basename(r['file']):24s} "
-                             f"z=[{r['z_min']},{r['z_max']}] r={r['r_max']}")
+                             f"z=[{r['z_min']},{r['z_max']}] r={r['r_max']}{parts_note}")
         if lines:
             print(f"{d['name']}")
             for l in lines:
@@ -261,7 +348,8 @@ def build_combo(blade_src, bit_src, name, out_root, ratchet_src=None, verbose=Tr
     report props + stats. Incompatible pairings fail loudly. When neither the
     blade set nor --ratchet supplies a ratchet, the generated STANDARD ratchet
     is inserted as the middle layer so every assembled stack (and its render)
-    is bit -> ratchet -> blade.
+    is bit -> ratchet -> blade. ratchet_src accepts a single .stl path or a
+    list of paths (a pool ratchet that ships as multiple physical pieces).
 
     Importable core: raises ValueError / IncompatibleCombo; returns the built
     combo dir. The CLI wrapper `build` maps these to the old exit codes."""
@@ -281,9 +369,20 @@ def build_combo(blade_src, bit_src, name, out_root, ratchet_src=None, verbose=Tr
     if not (os.path.isfile(bit_src) and bit_src.lower().endswith(".stl")):
         raise ValueError(f"bit source must be a .stl file: {bit_src}")
 
-    if ratchet_src is not None and not (os.path.isfile(ratchet_src)
-                                        and ratchet_src.lower().endswith(".stl")):
-        raise ValueError(f"ratchet source must be a .stl file: {ratchet_src}")
+    # ratchet_src is normally a single .stl file; a pool ratchet that ships
+    # as multiple physical STL pieces (e.g. real-world "M-85") is instead a
+    # list of paths — every piece gets copied in as part of the same combo
+    if isinstance(ratchet_src, (list, tuple)):
+        ratchet_paths = list(ratchet_src)
+        if not ratchet_paths or not all(
+                os.path.isfile(p) and p.lower().endswith(".stl") for p in ratchet_paths):
+            raise ValueError(f"ratchet source list must be existing .stl files: {ratchet_src}")
+    elif ratchet_src is not None:
+        if not (os.path.isfile(ratchet_src) and ratchet_src.lower().endswith(".stl")):
+            raise ValueError(f"ratchet source must be a .stl file: {ratchet_src}")
+        ratchet_paths = [ratchet_src]
+    else:
+        ratchet_paths = None
 
     out_dir = os.path.join(out_root, name)
     if os.path.exists(out_dir):
@@ -301,14 +400,22 @@ def build_combo(blade_src, bit_src, name, out_root, ratchet_src=None, verbose=Tr
     # when the blade set doesn't already include a ratchet-role part (the
     # render stacker keys the role off 'ratchet' in the filename)
     has_ratchet = any("ratchet" in f.lower() for f in blade_stls)
-    if ratchet_src is not None:
-        r_name = os.path.basename(ratchet_src)
-        if "ratchet" not in r_name.lower():
-            r_name = "ratchet_" + r_name
-        if "bit" in r_name.lower():  # never let a ratchet read as the bit
-            r_name = r_name.replace("bit", "rt")
-        shutil.copy2(ratchet_src, os.path.join(out_dir, r_name))
-        ratchet_note = f"ratchet: {r_name}"
+    if ratchet_paths is not None:
+        r_names = []
+        for rp in ratchet_paths:
+            r_name = os.path.basename(rp)
+            if "ratchet" not in r_name.lower():
+                r_name = "ratchet_" + r_name
+            if "bit" in r_name.lower():  # never let a ratchet read as the bit
+                r_name = r_name.replace("bit", "rt")
+            stem, ext = os.path.splitext(r_name)
+            dupe_i = 1
+            while r_name in r_names:  # multi-piece names are already unique
+                r_name = f"{stem}_{dupe_i}{ext}"  # in practice; guard anyway
+                dupe_i += 1
+            shutil.copy2(rp, os.path.join(out_dir, r_name))
+            r_names.append(r_name)
+        ratchet_note = f"ratchet: {', '.join(r_names)}"
     elif not has_ratchet:
         make_standard_ratchet(os.path.join(out_dir, "ratchet_standard.stl"))
         ratchet_note = "ratchet: ratchet_standard.stl (generated default)"
@@ -361,6 +468,15 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_scan = sub.add_parser("scan")
     p_scan.add_argument("--corpus", default=os.path.join(REPO, "Community Designs"))
+    p_scan.add_argument("--pool-scale", type=float, default=100.0,
+                        help="unit scale applied when auto-normalizing a raw "
+                             "OBJ pool corpus (e.g. the real 'Beyblade X STL' "
+                             "drop) — ignored for already-STL corpora")
+    p_scan.add_argument("--pool-y-up", action=argparse.BooleanOptionalAction,
+                        default=True,
+                        help="raw pool source uses Y as the spin axis, "
+                             "rotated to Z (default); pass --no-pool-y-up if "
+                             "the source is already Z-up")
     p_list = sub.add_parser("list")
     p_list.add_argument("--bits", action="store_true")
     p_list.add_argument("--blades", action="store_true")
@@ -369,21 +485,24 @@ def main():
     p_build.add_argument("--blade", required=True)
     p_build.add_argument("--bit", required=True)
     p_build.add_argument("--ratchet", default=None,
-                         help="ratchet .stl; omitted -> generated standard "
-                              "ratchet when the blade set has none")
+                         help="ratchet .stl, or comma-separated .stl paths "
+                              "for a ratchet that ships as multiple physical "
+                              "pieces; omitted -> generated standard ratchet "
+                              "when the blade set has none")
     p_build.add_argument("--name", required=True)
     p_build.add_argument("--out-root", default=os.path.join(REPO, "runtime", "combos"))
     args = parser.parse_args()
 
     if args.cmd == "scan":
-        scan(args.corpus)
+        scan(args.corpus, pool_scale=args.pool_scale, pool_y_up=args.pool_y_up)
     elif args.cmd == "list":
         any_flag = args.bits or args.blades or args.ratchets
         list_parts(args.bits or not any_flag, args.blades or not any_flag,
                    args.ratchets or not any_flag)
     elif args.cmd == "build":
+        ratchet = args.ratchet.split(",") if args.ratchet and "," in args.ratchet else args.ratchet
         build(args.blade, args.bit, args.name, args.out_root,
-              ratchet_src=args.ratchet)
+              ratchet_src=ratchet)
 
 
 if __name__ == "__main__":

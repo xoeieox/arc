@@ -214,14 +214,16 @@ def build_catalog(corpus_root, rescan=False, thumbs=True,
             blades.append({"name": name, "folder": folder, "parts": b["parts"],
                            "thumb": thumb(parts, folder, "top")})
         for r in d.get("ratchets", []):
-            f = os.path.abspath(r["file"])
-            ratchets.append({"name": os.path.splitext(os.path.basename(f))[0],
-                             "file": f, "thumb": thumb([f], f, "top")})
+            files = [os.path.abspath(p) for p in (r.get("files") or [r["file"]])]
+            name = r.get("name") or os.path.splitext(os.path.basename(files[0]))[0]
+            ratchets.append({"name": name, "file": files[0],
+                             "files": files if len(files) > 1 else None,
+                             "thumb": thumb(files, files[0], "top")})
         for b in d["bits"]:
-            f = os.path.abspath(b["file"])
-            bits.append({"name": os.path.splitext(os.path.basename(f))[0],
-                         "file": f, "tip": b.get("tip", ""),
-                         "thumb": thumb([f], f, "side")})
+            files = [os.path.abspath(p) for p in (b.get("files") or [b["file"]])]
+            name = b.get("name") or os.path.splitext(os.path.basename(files[0]))[0]
+            bits.append({"name": name, "file": files[0], "tip": b.get("tip", ""),
+                        "thumb": thumb(files, files[0], "side")})
 
     # the generated standard ratchet is always on offer (original geometry;
     # "file": None tells the build step to use the default insertion path)
@@ -292,7 +294,7 @@ def cpu_build(catalog, seed, out_root, player="P2", max_attempts=10):
         try:
             combo_dir = combo.build_combo(
                 blade["folder"], bit["file"], "CPU", out_root,
-                ratchet_src=ratchet.get("file"), verbose=False)
+                ratchet_src=ratchet.get("files") or ratchet.get("file"), verbose=False)
         except Exception as e:
             errors.append(f"attempt {attempt}: {e}")
             continue
