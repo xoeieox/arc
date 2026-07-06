@@ -92,3 +92,29 @@ same pattern as Unit 1's zombie test, adapted to two bodies:
 Sequential-launch match structure (design-brief §7) and the derived-stats display (§8)
 are separate, later units and need their own criteria once Unit 2 is real — don't
 retrofit those concerns into this gate.
+
+---
+
+## Changelog — 2026-07-06: gear-tooth strike (spin/shape feed the knockback)
+
+Recoil felt too uniform: a lobed, high-RPM "attacker" top hit no harder than a smooth,
+slow one at the same closing speed, because spin only ever fed the tangential
+friction/spin-steal terms — never the outward impulse itself. `sim/battle.py`'s
+`_resolve_contact` now adds a rotational term to the closing velocity used for the
+restitution impulse: each body's own contour slope at the contact bearing, times its
+spin, capped at that body's physical rim speed `|spin*r|` (so a noisy mesh derivative
+can't fake an unphysical hit). A circle has zero slope everywhere, so a smooth top gets
+nothing extra regardless of RPM — this is exactly the "attacker shape + high RPM should
+land harder" behavior, sourced from real geometry, not authored. The bonus is paid from
+the faster-spinning body's own spin (never the slower/receiving body — its gear-mesh
+spin-steal margin is too thin to also tax), capped like the existing wall-strike scrub.
+
+New params (`sim/params.py`): `K_LOBE_SPIN=0.015` (ceiling is ~0.02 before crit1's
+restitution-growth bound starts failing on the default scenario; landed with margin),
+`K_LOBE_SPIN_DRAIN=0.5`, `LOBE_SPIN_DRAIN_CAP=0.03`.
+
+Verified with a rotational-phase sweep (24 phases, PagodaCalm vs THE FIST, matched
+launch speed): before, knockback speed-change was a tight 297-338 mm/s band with 2/24
+ring-outs; after, 88-630 mm/s with 7/24 ring-outs (up to 12/24 when one top also has a
+real RPM edge) — hit outcomes are now genuinely phase- and RPM-dependent, not just a
+function of closing speed. All 5 criteria + both self-tests still pass.

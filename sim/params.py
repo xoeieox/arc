@@ -86,25 +86,40 @@ K_TIP_BITE = 0.10            # climb/bite drive gain (explore 0.05-0.15):
 # this surface: in-plane pull a_g = -G * z'/(1+z'^2) along e_r. Orbits,
 # wall-riding, spiral-in and slope tilt all emerge from it — no synthetic
 # center-pull (K_ORBIT_DAMP is now simulate.py/Unit-1-only).
-R_BOWL_MM = 80.0
-BOWL_WALL_SLOPE = 0.9      # dish slope AT the rim (42 deg wall)
-BOWL_PROFILE_EXP = 3.0     # z'(r) = SLOPE*(r/R_BOWL)^EXP: flat center pocket
+R_BOWL_MM = 160.0          # 2026-07-06 resize: larger diameter, shallower
+                           # walls, no ledge (was 80.0) — see stadium-resize
+                           # changelog in docs/stadium-acceptance-criteria.md
+BOWL_WALL_SLOPE = 0.5      # dish slope AT the rim (~27 deg wall; was 0.9/42deg
+                           # — "shallower walls" per the resize)
+BOWL_PROFILE_EXP = 2.5     # z'(r) = SLOPE*(r/R_BOWL)^EXP: flat center pocket
                            # steepening into the wall (rim depth = SLOPE*
-                           # R_BOWL/(EXP+1) = 18mm). Sets the orbit map: a top
-                           # circling at speed v settles where v^2/r = a_g(r)
-                           # — slow tops wander the pocket, fast tops ride
-                           # the wall, and spin decay walks them down it
-WALL_LEDGE_SLOPE = 0.15    # dish slope past R_BOWL (render's rim ledge)
+                           # R_BOWL/(EXP+1) = 22.9mm). Sets the orbit map: a
+                           # top circling at speed v settles where v^2/r =
+                           # a_g(r) — slow tops wander the pocket, fast tops
+                           # ride the wall, and spin decay walks them down it.
+                           # Lowered from 3.0 with the 2026-07-06 resize: a
+                           # slightly more evenly-graded profile (vs slope
+                           # concentrated right at the rim) tempers how sharp
+                           # the radial swoop through the pocket gets on the
+                           # now much wider dish (see stadium-acceptance-
+                           # criteria.md's resize changelog)
+WALL_LEDGE_SLOPE = 0.0     # no ledge: past R_BOWL is a flat catch strip, not
+                           # a sloped shelf (was 0.15) — the rim IS the edge
 K_GRV_DAMP = 0.08          # rolling resistance on the stadium channel (1/s):
                            # a spinning tip glides; radial surges settle over
                            # a few orbits without eating the orbit itself
-K_SURF_TILT = 0.85         # fraction of surface-normal alignment in emitted
+K_SURF_TILT = 0.95         # fraction of surface-normal alignment in emitted
                            # lean (gyro keeps a fast top a little more upright
-                           # than the local normal)
+                           # than the local normal). Nudged up from 0.85 with
+                           # the 2026-07-06 resize: BOWL_WALL_SLOPE dropping
+                           # to 0.5 (shallower walls) otherwise understates
+                           # visible tilt at the same K_SURF_TILT fraction
 K_WALL = 30.0              # wall-zone restoring accel (mm/s^2 per mm past
                            # R_BOWL); the ledge's gravity now does most of the
                            # containment, the spring is the ridge lip
-R_OUT_MM = 110.0           # arena boundary: center crossing = ring-out (Unit 3)
+R_OUT_MM = 180.0           # arena boundary: center crossing = ring-out (Unit
+                           # 3). 20mm flat catch strip past R_BOWL (was a
+                           # 30mm sloped ledge, 80->110)
 
 # Wall strike (battle.py step 4; gate: sim/score_wall.py). A body CROSSING
 # into the wall zone with meaningful outward speed takes an inelastic radial
@@ -126,6 +141,29 @@ MU_CONTACT = 0.25          # tangential contact friction coefficient
 LAMBDA_REG_MM_S = 5.0      # slip-velocity regularizer (brief §6: no v=0 blowup)
 K_STEAL = 0.6              # gear-mesh spin-steal rate (1/s, faster->slower)
 K_STEAL_EFF = 0.8          # receiver efficiency of stolen angular momentum
+K_LOBE_SPIN = 0.015        # gear-tooth strike gain: a lobed contour's rim
+                           # material carries real velocity along the contact
+                           # normal (capped at |spin*r|, see battle.py) that
+                           # was previously invisible to the impulse — this is
+                           # what makes RPM and attacker shape land harder,
+                           # not just the pre-existing COM closing speed. This
+                           # also makes hit outcomes rotational-phase
+                           # dependent (sometimes a lobe is receding, not
+                           # advancing, at the contact instant) — real
+                           # variance, not a bug. Ceiling here (vs
+                           # score_collision.py's default scenario) is ~0.02:
+                           # above it crit1's restitution bound (v_rel_n
+                           # growth <=1.05x) starts to fail; landed at 0.015
+                           # for margin (12% headroom to the bound)
+K_LOBE_SPIN_DRAIN = 0.5    # spin payment for the gear-tooth bonus (scaled via
+                           # I_spin, capped by LOBE_SPIN_DRAIN_CAP below),
+                           # charged ONLY to the faster-spinning body of the
+                           # pair — the slower body is already the receiver
+                           # of gear-mesh spin-steal below and taxing it here
+                           # too broke crit2's thin gain margin. An attacker
+                           # overpowering a slower target burns its own
+                           # stamina landing a hard lobe strike
+LOBE_SPIN_DRAIN_CAP = 0.03 # max |spin| fraction paid per contact event
 BETA_DEPEN = 0.7           # positional de-penetration factor per substep
                            # (raised with the stadium model: downhill
                            # approaches collide harder, so overlap must

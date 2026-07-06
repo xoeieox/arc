@@ -152,7 +152,17 @@ first (`numpy`, `trimesh`, `matplotlib`).
    solo path IS drawn while the human aims — a deliberate, documented exception to
    the hidden-setup rule (aiming against a known path is the mode's point). Gate:
    `docs/builder-cpu-acceptance-criteria.md`; autopilot arg `P2=cpu` smoke-tests the
-   flow. Keep pushing per `docs/playable-state-scope.md`; anything on
+   flow. Contact-physics pass LANDED 2026-07-06: a "gear-tooth strike" term in
+   `battle.py`'s collision resolution feeds spin and contour shape directly into the
+   knockback impulse (previously spin only fed tangential friction/spin-steal, so a
+   lobed high-RPM "attacker" hit no harder than a smooth slow top at the same closing
+   speed) — gated in `docs/unit-2-acceptance-criteria.md`'s changelog. Stadium resized
+   larger diameter / shallower walls / no ledge (`R_BOWL_MM` 80->160, `BOWL_WALL_SLOPE`
+   0.9->0.5, `WALL_LEDGE_SLOPE`->0), per direct design request rather than a gate
+   failure — changelogs in `docs/stadium-acceptance-criteria.md` and
+   `docs/wall-recoil-acceptance-criteria.md` cover the geometry and the knock-on retunes
+   (spawn radius, tilt/profile constants, one widened energy-honesty tolerance with a
+   documented root cause). Keep pushing per `docs/playable-state-scope.md`; anything on
    that doc's out-of-scope list needs a human check-in first.
 
 ---

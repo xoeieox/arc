@@ -201,9 +201,9 @@ def default_match_spec():
         "seed": 0,
         "t_max": 300.0,  # long enough for stamina losses to resolve naturally
         "launches": [
-            {"player": "P1", "t": 0.0, "x": -45.0, "y": 15.0, "vx": 150.0, "vy": 420.0,
+            {"player": "P1", "t": 0.0, "x": -90.0, "y": 30.0, "vx": 150.0, "vy": 420.0,
              "spin_rpm": 3000.0, "spin_dir": 1.0},
-            {"player": "P2", "t": 0.0, "x": 45.0, "y": -15.0, "vx": -150.0, "vy": -420.0,
+            {"player": "P2", "t": 0.0, "x": 90.0, "y": -30.0, "vx": -150.0, "vy": -420.0,
              "spin_rpm": 3000.0, "spin_dir": 1.0},
         ],
     }

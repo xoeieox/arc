@@ -70,7 +70,7 @@ def self_tests(spin_topple_rad):
     # Simultaneous-death: both cross their condition on the same step ->
     # documented tie-break (higher remaining |spin| wins), not a crash and not
     # an arbitrary pick.
-    sa = alive_series(0, 1.0, r=30.0, spin=200.0) + [(1.02, 120.0, 200.0, 0.05, True)]
+    sa = alive_series(0, 1.0, r=30.0, spin=200.0) + [(1.02, R_OUT + 10.0, 200.0, 0.05, True)]
     sb = alive_series(0, 1.0, r=30.0, spin=150.0) + [(1.02, 30.0, spin_topple_rad * 0.5, 0.05, True)]
     try:
         res = match_mod.decide_result(fab_traj(fab_steps("A", sa), fab_steps("B", sb)),

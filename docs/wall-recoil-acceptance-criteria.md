@@ -72,3 +72,19 @@ semantics untouched: moderate strike 200 -> 600 mm/s (arrives in the same
 ledge's real gravity now does most of the containment). Re-landed numbers:
 strike v_r 234 -> 118 mm/s inward, KE 1225881 -> 309626 (75% lost), spin
 313.3 -> 309.0; hard approach ring_out at t=0.14s; no-op unchanged.
+
+## Changelog — 2026-07-06: stadium resize rescale
+
+`docs/stadium-acceptance-criteria.md`'s resize (`R_BOWL_MM` 80->160,
+`BOWL_WALL_SLOPE` 0.9->0.5, no more sloped ledge) roughly doubles the
+distance/time from center to the rim, so `K_GRV_DAMP`'s rolling-resistance
+decay eats far more of a radial launch's speed before it arrives. The
+strike window (still 20-300 mm/s arrival speed, unchanged) now sits at a
+narrow, different launch-speed band rather than the old wide-open range —
+below it the launch never crests the longer climb, above it arrival speed
+already exceeds `WALL_CLIMB_MM_S`. Moderate strike rescaled 600 -> 610 mm/s
+(binary-searched: a clean strike band was found at 610-670 and 700-760
+mm/s); hard ring-out stays 900 mm/s (still cleanly rings out). Re-landed
+numbers: strike v_r 116 -> 54 mm/s inward, KE 350640 -> 115823 (67% lost),
+spin 308.6 -> 306.8; hard approach ring_out at t=0.24s; no-op unchanged
+(max_r=24.9mm, strikes=0). All 5 criteria pass.

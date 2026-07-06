@@ -46,7 +46,7 @@ CPU_LAUNCH_RANGES = {
     "power_mm_s": (100.0, 220.0),
     "spin_rpm": (2200.0, 4200.0),
 }
-CPU_SPAWN_R = 45.0  # rim launch radius, same constant the shell uses
+CPU_SPAWN_R = 90.0  # rim launch radius, same constant the shell uses
 
 
 def _load(name):

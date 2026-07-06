@@ -214,6 +214,9 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     K_STEAL = _param(params, "K_STEAL", 0.6)
     STEAL_EFF = _param(params, "K_STEAL_EFF", 0.8)
     BETA_DEPEN = _param(params, "BETA_DEPEN", 0.4)
+    K_LOBE_SPIN = _param(params, "K_LOBE_SPIN", 0.0)
+    K_LOBE_SPIN_DRAIN = _param(params, "K_LOBE_SPIN_DRAIN", 0.0)
+    LOBE_DRAIN_CAP = _param(params, "LOBE_SPIN_DRAIN_CAP", 0.03)
 
     dx, dy = b2.x - b1.x, b2.y - b1.y
     d = math.hypot(dx, dy)
@@ -230,8 +233,10 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
 
     # --- surface normal: center normal tilted by local contour slope ---
     # (a circle has zero slope -> pure center-to-center; lobes deflect)
-    phi1 = math.atan2(b1.slope_at(ang12), max(r1, 1e-6))
-    phi2 = math.atan2(b2.slope_at(ang12 + math.pi), max(r2, 1e-6))
+    slope1 = b1.slope_at(ang12)
+    slope2 = b2.slope_at(ang12 + math.pi)
+    phi1 = math.atan2(slope1, max(r1, 1e-6))
+    phi2 = math.atan2(slope2, max(r2, 1e-6))
     phi = 0.5 * (phi1 - phi2)
     cphi, sphi = math.cos(phi), math.sin(phi)
     snx, sny = nx * cphi - ny * sphi, nx * sphi + ny * cphi
@@ -239,7 +244,21 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     # --- restitution impulse along the surface normal (ADD, never overwrite) ---
     rvx = b2.vx_imp - b1.vx_imp
     rvy = b2.vy_imp - b1.vy_imp
-    v_rel_n = rvx * snx + rvy * sny
+    v_rel_n_com = rvx * snx + rvy * sny
+    # Gear-tooth strike: a rotating lobed contour's OWN contact radius grows/
+    # shrinks as it sweeps past the contact bearing (rate = -spin*slope, same
+    # slope used for phi above) — that motion closes or opens the gap just as
+    # real center-of-mass motion does, but was previously invisible to the
+    # impulse (spin only fed the tangential slip term below). A circle has
+    # slope=0 at every angle, so a smooth top gets nothing extra regardless of
+    # RPM; a lobed/spiky top hitting at high spin genuinely lands harder.
+    # capped at each body's own rim speed |spin*r| — a material point on a
+    # rigid rotating contour physically cannot move faster than that, so a
+    # noisy/spiky mesh derivative can't fake an unphysically hard strike
+    v1_lobe = max(-abs(b1.spin * r1), min(abs(b1.spin * r1), b1.spin * slope1))
+    v2_lobe = max(-abs(b2.spin * r2), min(abs(b2.spin * r2), b2.spin * slope2))
+    v_rel_n_lobe = K_LOBE_SPIN * (v1_lobe + v2_lobe)
+    v_rel_n = v_rel_n_com + v_rel_n_lobe
     J = 0.0
     if v_rel_n < 0.0:  # closing
         # lobed/spiky contact hits harder: restitution grows with local contour
@@ -252,6 +271,19 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
         b1.vy_imp -= J * sny / b1.mass
         b2.vx_imp += J * snx / b2.mass
         b2.vy_imp += J * sny / b2.mass
+
+        # the lobe's contribution converts rotational energy into that extra
+        # knockback, so it's paid from spin — but only the faster-spinning
+        # body of the pair pays (never flips sign, capped like the
+        # wall-strike scrub): the slower body is already on the receiving
+        # end of gear-mesh spin-steal below, and its margin there is thin
+        # enough that also taxing it here would fight that mechanism. An
+        # attacker overpowering a slower target with a hard lobe strike
+        # burns its own stamina faster — the receiving body doesn't.
+        fast_b, fast_slope = (b1, slope1) if abs(b1.spin) >= abs(b2.spin) else (b2, slope2)
+        dspin_lobe = K_LOBE_SPIN_DRAIN * abs(fast_slope) * abs(J) / fast_b.I_spin
+        dspin_lobe = min(dspin_lobe, LOBE_DRAIN_CAP * abs(fast_b.spin))
+        fast_b.spin -= math.copysign(dspin_lobe, fast_b.spin)
 
         # tangential friction (regularized Coulomb, brief §6):
         # relative surface slip = translational tangential + rim speeds

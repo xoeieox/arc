@@ -202,10 +202,16 @@ def score(props_path, params_path):
 
     # moderate approach -> strike (arrives at the wall inside the strike
     # window after paying the dish-climb energy cost — with the stadium in
-    # the physics model, reaching the rim from center costs G*z(R_BOWL),
-    # so launch speeds are physics-rescaled vs the flat-plane era)
+    # the physics model, reaching the rim from center costs G*z(R_BOWL), so
+    # launch speeds are physics-rescaled vs the flat-plane era). Re-tuned
+    # 2026-07-06 for the larger/shallower resize (R_BOWL 80->160): the
+    # strike window is now a narrow band (610-670, 700-760 mm/s tested;
+    # below it the launch never crests the now much-longer climb inside
+    # t_max, above it arrival speed already exceeds WALL_CLIMB_MM_S) rather
+    # than the old wide-open range, because K_GRV_DAMP's rolling-resistance
+    # decay compounds over roughly double the distance/time to the rim.
     strike_traj = run(props, clone_params(params),
-                      {"x": 0.0, "y": 0.0, "vx": 600.0, "spin_rpm": 3000.0},
+                      {"x": 0.0, "y": 0.0, "vx": 610.0, "spin_rpm": 3000.0},
                       t_max=10.0)
     # hard approach -> must still ring out
     hard_traj = run(props, clone_params(params),

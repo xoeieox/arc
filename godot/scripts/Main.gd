@@ -16,7 +16,7 @@ extends Node3D
 enum State { TITLE, SETUP, SIMULATING, BATTLE, RESULT }
 
 const PLAYER_COLORS := {"P1": Color(0.35, 0.65, 1.0), "P2": Color(1.0, 0.45, 0.35)}
-const SPAWN_R := 45.0
+const SPAWN_R := 90.0
 
 var state: int = State.TITLE
 var setup_player: String = "P1"

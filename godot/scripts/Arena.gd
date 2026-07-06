@@ -4,8 +4,8 @@
 extends Node3D
 class_name Arena
 
-const R_BOWL := 80.0
-const R_OUT := 110.0
+const R_BOWL := 160.0
+const R_OUT := 180.0
 
 var _markers: Node3D
 
@@ -13,12 +13,10 @@ static func bowl_height(r: float) -> float:
 	# Keep in sync with sim/params.py stadium geometry — the physics runs on
 	# this exact surface: z'(r) = BOWL_WALL_SLOPE*(r/R_BOWL)^BOWL_PROFILE_EXP,
 	# so z(r) = SLOPE*R_BOWL/(EXP+1) * (r/R_BOWL)^(EXP+1) inside R_BOWL
-	# (flat center pocket, steep 42-deg outer wall, rim depth 18mm) plus the
-	# WALL_LEDGE_SLOPE exit ledge outside.
+	# (flat center pocket, shallow ~27-deg outer wall, rim depth 22.9mm) plus
+	# a flat catch strip outside — no sloped ledge (WALL_LEDGE_SLOPE=0).
 	var rc: float = min(r, R_BOWL) / R_BOWL
-	var h: float = 18.0 * rc * rc * rc * rc  # 0.9*80/4 = 18
-	if r > R_BOWL:
-		h += (r - R_BOWL) * 0.15  # rim ledge (WALL_LEDGE_SLOPE)
+	var h: float = 22.857 * pow(rc, 3.5)  # 0.5*160/(2.5+1) = 22.857
 	return h
 
 func _ready() -> void:

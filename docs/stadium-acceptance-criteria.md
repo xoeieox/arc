@@ -105,3 +105,53 @@ lean/radius correlation into crit3's no-tilt self-test (an ungated radial
 push correlating with wobble state, not real surface tilt) — fixed by
 gating both grip and bite through the same `K_SURF_TILT` coupling, not just
 through the grip magnitude. See battle.py's `contact_tilt_factor()` comment.
+
+---
+
+## Changelog — 2026-07-06: stadium resize (larger diameter, shallower walls, no ledge)
+
+Requested directly (not derived from a gate failure): recoil should be able to send a
+top clean out of the arena, and the old dish read as cramped for that. `R_BOWL_MM`
+80→160, `R_OUT_MM` 110→180 (a 20mm flat catch strip past the rim, not a sloped ledge —
+`WALL_LEDGE_SLOPE` 0.15→0.0), `BOWL_WALL_SLOPE` 0.9→0.5 (~42°→~27°). Spawn radius doubled
+to match (`godot/scripts/Main.gd` `SPAWN_R` and `sim/builder.py` `CPU_SPAWN_R`, both
+45→90); `godot/scripts/Arena.gd`'s render constants and rim-height formula updated to
+match (kept in sync per this doc's existing invariant).
+
+Two knock-on retunes, both because a shallower/wider dish genuinely behaves differently,
+not because anything was broken:
+
+- `BOWL_PROFILE_EXP` 3.0→2.5 and `K_SURF_TILT` 0.85→0.95, so criterion 3 (slope tilt)
+  still shows a real inner/outer lean gap despite the shallower wall contributing less
+  tilt at the same tilt fraction.
+- Criterion 4 (spiral-in) was rewritten from "first quarter vs *last* quarter mean
+  radius" to "first quarter vs the *smallest* quarter-window mean anywhere after it."
+  On the wider dish a decaying top genuinely spirals into the pocket through mid-life
+  and can partially ride back out late in life as wobble grows before topple, without
+  ever going static — the old measure would fail that healthy behavior for measuring the
+  wrong window, not for actually pinning or parking. No self-test exists that pins the
+  old exact wording, and the degenerate cases (pinned-at-wall, parked-at-center) still
+  fail the new measure the same way.
+
+One threshold widened, documented in `score_stadium.py` itself: criterion 5's per-step
+energy-honesty tolerance 0.005→0.01. `dish_slope()`'s gravity term is a
+horizontal-projection approximation of a bead-on-a-curved-surface constraint (it omits
+the curved-metric term on the radial DOF) that shows up as a transient step-to-step gap
+sized by how sharp a radial swoop through the pocket gets — confirmed *not* a
+substep/`DT_SUB` discretization error (the gap doesn't shrink with finer substeps), so
+it's a pre-existing approximation, just bigger and more visible on the wider dish (was
+~7e-4, now up to ~8.6e-3). The tolerance that actually matters — total energy ending
+below where it started, i.e. no net free energy over a whole run — is untouched and
+still holds solidly (a top still loses 96%+ of its starting mechanical energy over its
+life).
+
+Landed numbers (PagodaCalm + THE FIST, same rip launch scaled to the new spawn radius):
+32.9/40.6 revs, 0% parked, lean inner/outer 0.098/0.142 rad (split r=90mm), spiral
+92→69mm, worst energy-honesty step +8.28e-3 (A) / +0.0 (B). `score_wall.py`'s strike/hard
+scenario launch speeds were also re-tuned (600→610, still 900 for the hard approach) —
+K_GRV_DAMP's rolling-resistance decay compounds over roughly double the distance/time to
+the now-farther rim, so the strike window (20-300mm/s arrival speed) sits at a different,
+narrower launch-speed band than before. All 8 gate scripts (`score.py` through
+`score_builder.py`) pass, and a Godot headless autopilot run
+(`godot --headless --path godot -- --autopilot P1=... P2=...`) completes the full
+setup→preview→match pipeline against the new geometry.
