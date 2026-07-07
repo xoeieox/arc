@@ -225,6 +225,40 @@ first (`numpy`, `trimesh`, `matplotlib`).
    side/core pairs. All 36 side x core pairs build and validate cleanly
    against a real blade+bit; taller cores measurably raise mass and COM height
    as expected.
+   Solo sim mode + rectangular box stadium LANDED 2026-07-06 (direct request,
+   pairs with the tuning panel as a lightweight "see what a change did"
+   moment): a new `"solo"` `arc_pipeline.py` mode launches ONE top alone —
+   no opponent, no win condition — reusing the same single-body
+   `battle.simulate_battle` path the live setup preview already exercises,
+   just full-length (300s) instead of preview's 30s aiming cap.
+   `match.py`'s new `decide_solo_result` reports terminal state (ring_out/
+   sleep_out/topple/unresolved) straight off the engine's own death fields —
+   deliberately NOT the two-body `decide_result`/`_first_out`, which stay
+   untouched to protect the Unit-3 gate. The result screen shows telemetry
+   tells (`sim/telemetry.py`, computed inline) instead of a winner/loser.
+   Alongside it, `battle.py` gained a second stadium shape: `STADIUM_SHAPE`
+   ("bowl", default, unchanged, or "box") — a flat rectangular floor with
+   vertical walls, useful for isolating wall-recoil/tip-drive behavior from
+   the bowl's dish curvature. `dish_slope`/`dish_height` return 0
+   unconditionally for box, which alone zeroes the in-plane gravity pull and
+   slope-tilt lean everywhere downstream; the only new physics is a
+   shape-dispatching `wall_probe`/`is_out_of_bounds` pair in `battle.py`
+   generalizing the old radial-only wall math to a nearest-wall-normal probe,
+   with the existing strike/spring/spin-scrub impulse code untouched. Box
+   shape is solo/preview only — `match.py`'s decider is called with bare
+   scalars by `score_match.py`'s gated self-tests and can't be made
+   shape-aware without risking that gate, so `arc_pipeline.py`'s `"match"`
+   mode rejects `arena_shape: "box"` loudly. Godot: `Main.gd` gets a third
+   title-screen mode ("Solo Test", a `solo_mode` flag orthogonal to
+   `vs_cpu`) with a setup-panel box-stadium checkbox and a no-winner result
+   screen; `Arena.gd` renders a flat floor + perimeter wall/rectangle
+   boundary for box shape (`bowl_height` returns 0 for box, so every
+   existing caller — TopBody pose, ghosts, collision markers, camera framing
+   — keeps working unchanged). New gates: `sim/score_solo.py` (5/5, docs/
+   solo-mode-acceptance-criteria.md) and `sim/score_box_stadium.py` (6/6,
+   docs/box-stadium-acceptance-criteria.md, umbrellas the bowl-shape gates
+   to prove isolation). All 11 gates green; headless autopilot smoke-tested
+   both the existing hot-seat flow and the new `MODE=solo` flow.
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -275,10 +309,11 @@ sim/
   simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
   battle.py        # multi-body segments: contour collision, spin-steal (schema v2)
   match.py         # BYO loader + launch-log runner + win-condition decider
+                   #  (+ decide_solo_result: one-body terminal state, no decider)
   stats.py         # props -> derived stat panel (documented STAT_DEFS formulas)
   combo.py         # mix-and-match: corpus part catalog + combo folder builder
   builder.py       # visual-builder catalog (alphabetical layers + PNG thumbs) + seeded CPU pick
-  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/match/catalog/build/cpu_pick)
+  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/solo/match/catalog/build/cpu_pick)
   score.py             # Unit 1 gate   (5 criteria + zombie self-test)
   score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
   score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
@@ -290,24 +325,32 @@ sim/
                        #  flat-dish/no-tilt self-tests; telemetry-backed)
   score_builder.py     # builder+CPU gate (5 criteria + detector self-tests;
                        #  hermetic — runs on a generated synthetic corpus)
-  telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy)
-  tuning.py        # physics tuning surface: 39-param catalog + JSON config overlay
+  score_solo.py        # solo sim mode gate (5 criteria: round-trip/terminal-state/
+                       #  physics-parity/no-regression/telemetry self-tests)
+  score_box_stadium.py # box stadium gate (6 criteria: flat-floor/recoil-both-axes/
+                       #  ring-out/no-op/bowl-regression/match-guard self-tests)
+  telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy;
+                   #  shape-aware for the box stadium's non-radial geometry)
+  tuning.py        # physics tuning surface: 42-param catalog + JSON config overlay
   score_tuning.py  # tuning gate (5 criteria + determinism/poisoned-catalog self-tests)
-  params.py        # tunable constants (Unit 1 orbit + collision + stadium groups)
+  params.py        # tunable constants (Unit 1 orbit + collision + stadium groups;
+                   #  + STADIUM_SHAPE/box-extent constants for the box stadium)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
   project.godot
   scenes/Main.tscn
-  scripts/Main.gd            # title -> setup (hot-seat or CPU) -> battle -> result;
-                             #  live debounced trajectory preview + launch-spot ghost
+  scripts/Main.gd            # title -> setup (hot-seat, CPU, or solo) -> battle -> result;
+                             #  live debounced trajectory preview + launch-spot ghost;
+                             #  solo mode: one top, no opponent, telemetry result screen
   scripts/BuilderPanel.gd    # visual combo builder overlay (click-a-layer thumbnail grid)
   scripts/SettingsPanel.gd   # physics tuning overlay (grouped sliders, save/share configs)
   scripts/PipelineClient.gd  # spawns sim/arc_pipeline.py, polls status.json
   scripts/TopBody.gd         # runtime GLB load (real geometry), trajectory posing
   scripts/Playback.gd        # interpolated playback, slow-mo, scrub
   scripts/CameraRig.gd       # free orbit camera, follow modes, jump-to-collision
-  scripts/Arena.gd           # bowl, R_out ring, collision markers; geometry re-syncs
-                             #  to active stadium tuning (apply_geometry)
+  scripts/Arena.gd           # bowl (or box), R_out ring, collision markers; geometry
+                             #  re-syncs to active stadium tuning (apply_geometry) and
+                             #  arena shape (set_shape, solo mode only)
   scripts/TrajectoryLine.gd  # own-preview line (opponent's never drawn — except the
                              #  CPU's locked-in path, revealed by design in CPU mode)
 props.json         # Reference A (PagodaCalm) derived fixture
@@ -326,7 +369,8 @@ numbers shared by sending the JSON file, not through the repo.
 
 Godot smoke test (headless, exercises setup -> preview -> match -> battle -> result):
 `godot --headless --path godot -- --autopilot P1=<combo folder> P2=<combo folder>`
-(`P2=cpu` runs the CPU-opponent flow instead — needs a prior catalog run; add
+(`P2=cpu` runs the CPU-opponent flow instead — needs a prior catalog run;
+`MODE=solo` runs the solo flow instead — P1 only, no P2 needed; add
 `--write-movie frames/f.png --fixed-fps 10` without `--headless` for rendered frames)
 
 ---

@@ -1,6 +1,6 @@
-## Arena.gd — decorative bowl + arena boundary ring + collision markers.
-## Pure rendering; the paraboloid height function is shared with TopBody
-## placement so tops visually ride the bowl surface.
+## Arena.gd — decorative bowl (or box) + arena boundary ring + collision
+## markers. Pure rendering; the height function is shared with TopBody
+## placement so tops visually ride the arena surface.
 extends Node3D
 class_name Arena
 
@@ -12,12 +12,26 @@ static var R_OUT := 180.0
 static var WALL_SLOPE := 0.5
 static var PROFILE_EXP := 2.5
 
+# Arena shape (solo mode only — see Main.gd/arc_pipeline.py's arena_shape).
+# "bowl" (default) is the circular sloped dish above. "box" is a flat
+# rectangular floor with vertical walls; set via set_shape().
+static var SHAPE := "bowl"
+static var BOX_HX := 260.0
+static var BOX_HY := 170.0
+static var BOX_MARGIN := 20.0
+
 var _markers: Node3D
 var _bowl_mi: MeshInstance3D
 var _ring_mi: MeshInstance3D
 
 static func bowl_height(r: float) -> float:
-	# The same surface the physics runs on:
+	# The same surface the physics runs on. Box stadium: flat floor, height 0
+	# everywhere (dish_slope()/dish_height() are 0 for box in battle.py too) —
+	# every caller of this function (TopBody pose, ghosts, collision markers,
+	# camera framing) keeps working unchanged since a flat floor's height
+	# doesn't depend on position.
+	if SHAPE == "box":
+		return 0.0
 	# z'(r) = WALL_SLOPE*(r/R_BOWL)^PROFILE_EXP inside R_BOWL, so
 	# z(r) = SLOPE*R_BOWL/(EXP+1) * (r/R_BOWL)^(EXP+1), flat catch strip
 	# outside (no sloped ledge).
@@ -30,6 +44,14 @@ static func apply_geometry(tuning: Dictionary) -> void:
 	R_OUT = float(tuning.get("R_OUT_MM", 180.0))
 	WALL_SLOPE = float(tuning.get("BOWL_WALL_SLOPE", 0.5))
 	PROFILE_EXP = float(tuning.get("BOWL_PROFILE_EXP", 2.5))
+	BOX_HX = float(tuning.get("BOX_HALF_X_MM", 260.0))
+	BOX_HY = float(tuning.get("BOX_HALF_Y_MM", 170.0))
+	BOX_MARGIN = float(tuning.get("BOX_OUT_MARGIN_MM", 20.0))
+
+## Solo mode's arena-shape toggle (orthogonal to the numeric tuning snapshot —
+## see params.py's STADIUM_SHAPE comment on why shape isn't a tuning param).
+static func set_shape(shape: String) -> void:
+	SHAPE = shape
 
 func rebuild_geometry() -> void:
 	if _bowl_mi != null:
@@ -69,20 +91,24 @@ func _ready() -> void:
 func _build_bowl() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var rings := 28
-	var segs := 64
-	for i in range(rings):
-		var r0 := R_OUT * float(i) / rings
-		var r1 := R_OUT * float(i + 1) / rings
-		for j in range(segs):
-			var a0 := TAU * float(j) / segs
-			var a1 := TAU * float(j + 1) / segs
-			var p00 := Vector3(r0 * cos(a0), bowl_height(r0), r0 * sin(a0))
-			var p01 := Vector3(r0 * cos(a1), bowl_height(r0), r0 * sin(a1))
-			var p10 := Vector3(r1 * cos(a0), bowl_height(r1), r1 * sin(a0))
-			var p11 := Vector3(r1 * cos(a1), bowl_height(r1), r1 * sin(a1))
-			st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
-			st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
+	if SHAPE == "box":
+		_add_box_floor(st)
+		_add_box_walls(st)
+	else:
+		var rings := 28
+		var segs := 64
+		for i in range(rings):
+			var r0 := R_OUT * float(i) / rings
+			var r1 := R_OUT * float(i + 1) / rings
+			for j in range(segs):
+				var a0 := TAU * float(j) / segs
+				var a1 := TAU * float(j + 1) / segs
+				var p00 := Vector3(r0 * cos(a0), bowl_height(r0), r0 * sin(a0))
+				var p01 := Vector3(r0 * cos(a1), bowl_height(r0), r0 * sin(a1))
+				var p10 := Vector3(r1 * cos(a0), bowl_height(r1), r1 * sin(a0))
+				var p11 := Vector3(r1 * cos(a1), bowl_height(r1), r1 * sin(a1))
+				st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
+				st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
 	st.generate_normals()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
@@ -94,14 +120,55 @@ func _build_bowl() -> void:
 	add_child(mi)
 	_bowl_mi = mi
 
+## Flat floor quad, extending slightly past the wall (the box-shape analogue
+## of the bowl's flat catch strip past the rim).
+func _add_box_floor(st: SurfaceTool) -> void:
+	var ex := BOX_HX + BOX_MARGIN
+	var ey := BOX_HY + BOX_MARGIN
+	var p00 := Vector3(-ex, 0.0, -ey)
+	var p10 := Vector3(ex, 0.0, -ey)
+	var p11 := Vector3(ex, 0.0, ey)
+	var p01 := Vector3(-ex, 0.0, ey)
+	st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
+	st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
+
+## A low perimeter curb at the box walls (BOX_HX/BOX_HY) so the recoil has a
+## visible surface to bounce off — same rim-depth order of magnitude as the
+## bowl's rendered dish.
+const BOX_WALL_HEIGHT := 20.0
+
+func _add_box_walls(st: SurfaceTool) -> void:
+	var h := BOX_WALL_HEIGHT
+	var sides := [
+		[Vector3(-BOX_HX, 0.0, -BOX_HY), Vector3(BOX_HX, 0.0, -BOX_HY)],   # -Y wall
+		[Vector3(BOX_HX, 0.0, -BOX_HY), Vector3(BOX_HX, 0.0, BOX_HY)],     # +X wall
+		[Vector3(BOX_HX, 0.0, BOX_HY), Vector3(-BOX_HX, 0.0, BOX_HY)],     # +Y wall
+		[Vector3(-BOX_HX, 0.0, BOX_HY), Vector3(-BOX_HX, 0.0, -BOX_HY)],   # -X wall
+	]
+	for side in sides:
+		var a: Vector3 = side[0]
+		var b: Vector3 = side[1]
+		var a_top := a + Vector3(0, h, 0)
+		var b_top := b + Vector3(0, h, 0)
+		st.add_vertex(a); st.add_vertex(b); st.add_vertex(b_top)
+		st.add_vertex(a); st.add_vertex(b_top); st.add_vertex(a_top)
+
 func _build_out_ring() -> void:
 	var im := ImmediateMesh.new()
 	var mi := MeshInstance3D.new()
 	mi.mesh = im
 	im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
-	for j in range(129):
-		var a := TAU * float(j) / 128.0
-		im.surface_add_vertex(Vector3(R_OUT * cos(a), bowl_height(R_OUT) + 0.5, R_OUT * sin(a)))
+	if SHAPE == "box":
+		var ex := BOX_HX + BOX_MARGIN
+		var ey := BOX_HY + BOX_MARGIN
+		var corners := [Vector3(-ex, 0, -ey), Vector3(ex, 0, -ey),
+			Vector3(ex, 0, ey), Vector3(-ex, 0, ey), Vector3(-ex, 0, -ey)]
+		for c in corners:
+			im.surface_add_vertex(c + Vector3(0, 0.5, 0))
+	else:
+		for j in range(129):
+			var a := TAU * float(j) / 128.0
+			im.surface_add_vertex(Vector3(R_OUT * cos(a), bowl_height(R_OUT) + 0.5, R_OUT * sin(a)))
 	im.surface_end()
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

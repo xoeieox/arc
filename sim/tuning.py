@@ -133,6 +133,14 @@ PARAM_SPECS = [
     _p("K_SURF_TILT", "Stadium", 0.0, 1.0,
        "How much of the local surface tilt shows up as body lean "
        "(1 = fully tracks the dish, 0 = gyro holds it upright)."),
+    _p("BOX_HALF_X_MM", "Stadium", 50.0, 500.0,
+       "Box stadium only: interior half-width (mm). Ignored unless the "
+       "request selects the box arena shape."),
+    _p("BOX_HALF_Y_MM", "Stadium", 50.0, 500.0,
+       "Box stadium only: interior half-depth (mm). Ignored unless the "
+       "request selects the box arena shape."),
+    _p("BOX_OUT_MARGIN_MM", "Stadium", 0.0, 100.0,
+       "Box stadium only: flat catch strip past the wall before ring-out."),
 
     # ---- Spin & Stamina (decay, wobble, death) ----
     _p("K_DRAG_RESID", "Spin & Stamina", 0.0, 3.0e-4,
@@ -220,6 +228,15 @@ def validate_tuning(overrides, params_mod=None):
     if r_out <= r_bowl:
         raise ValueError(f"R_OUT_MM ({r_out}) must exceed R_BOWL_MM ({r_bowl}) "
                          f"— the ring-out boundary sits outside the bowl")
+    hx = clean.get("BOX_HALF_X_MM", float(getattr(params_mod, "BOX_HALF_X_MM", 260.0)))
+    hy = clean.get("BOX_HALF_Y_MM", float(getattr(params_mod, "BOX_HALF_Y_MM", 170.0)))
+    margin = clean.get("BOX_OUT_MARGIN_MM",
+                       float(getattr(params_mod, "BOX_OUT_MARGIN_MM", 20.0)))
+    if hx <= 0.0 or hy <= 0.0:
+        raise ValueError(f"BOX_HALF_X_MM ({hx}) and BOX_HALF_Y_MM ({hy}) must "
+                         f"be positive")
+    if margin < 0.0:
+        raise ValueError(f"BOX_OUT_MARGIN_MM ({margin}) must be non-negative")
     return clean
 
 

@@ -7,13 +7,14 @@ gitignored runtime/ dir — derived from locally-loaded designs, never shipped).
 
 Request schema:
 {
-  "mode": "setup" | "preview" | "match",
+  "mode": "setup" | "preview" | "solo" | "match",
   "tops": {"P1": "<combo folder or props json>", "P2": "..."},   # explicit, BYO
   "launches": [
      {"player": "P1", "t": 0.0, "x": -40, "y": 15, "aim_deg": -12,
       "power_mm_s": 140, "spin_rpm": 3000, "spin_dir": 1.0}
   ],
-  "t_max": 300.0
+  "t_max": 300.0,
+  "arena_shape": "bowl" | "box"   # optional, default "bowl" — see below
 }
 
 Modes:
@@ -21,6 +22,10 @@ Modes:
   preview -> solo sim of ONE player's launch -> preview_<P>.json  (the player's
              own trajectory line during aiming; the opponent never appears —
              except the CPU's locked-in line, which the shell shows on purpose)
+  solo    -> full-length single-body run (no opponent) -> solo.json (terminal
+             result — ended/unresolved, cause, t_end — + a telemetry summary +
+             the trajectory; the standalone "launch one top and watch it play
+             out" mode)
   match   -> full battle from the launch log -> match.json (result + trajectory
              + collision events)
   catalog -> {"corpus": <folder>} scan a local corpus into the visual builder's
@@ -30,6 +35,14 @@ Modes:
              artifacts; incompatible pairings fail loudly (ok: false)
   cpu_pick-> {"player", "seed"} seeded deterministic CPU combo + launch
              (builder.cpu_build) -> cpu_<P>.json + that player's setup artifacts
+
+arena_shape: "bowl" (default) is the circular sloped dish. "box" is a flat
+rectangular floor with vertical walls (BOX_HALF_X_MM/BOX_HALF_Y_MM/
+BOX_OUT_MARGIN_MM in params.py, tunable via the settings panel) — supported for
+"preview"/"solo" only. "match" rejects "box" loudly: match.py's decide_result
+assumes a circular ring-out boundary and is called directly with bare scalars
+by score_match.py's gated self-tests, so it can't be made shape-generic without
+risking the Unit-3 gate (see docs/box-stadium-acceptance-criteria.md).
 
 Always writes status.json {"ok": true/false, "error": ...} last, so the shell
 has a single completion signal. Exit 0 iff ok.
@@ -105,6 +118,21 @@ def run(request, out_dir):
     mode = request.get("mode")
     tops = request.get("tops", {})
 
+    # Arena shape: a request-level arena selection, not a tuning override (see
+    # params.py's STADIUM_SHAPE comment — the tuning surface is float-only).
+    # Defaults to "bowl" (zero behavior change unless explicitly requested).
+    # Box shape is only correct for single-body modes: match.py's decide_result
+    # is called with bare scalars by score_match.py's gated self-tests and its
+    # own ring-out recomputation assumes a circular boundary, so a box-shape
+    # 1v1 match would silently end early — reject it loudly instead.
+    arena_shape = request.get("arena_shape", "bowl")
+    if arena_shape not in ("bowl", "box"):
+        raise ValueError(f"unknown arena_shape {arena_shape!r} (expected 'bowl' or 'box')")
+    if mode == "match" and arena_shape == "box":
+        raise ValueError("box stadium isn't supported for 1v1 matches yet "
+                         "(solo/preview only) — leave arena_shape unset for match mode")
+    params.STADIUM_SHAPE = arena_shape
+
     if mode == "tuning_spec":
         path = os.path.join(out_dir, "tuning_spec.json")
         tuning_mod.write_spec(path, params_mod=match_mod.load_params(
@@ -165,6 +193,27 @@ def run(request, out_dir):
         with open(out, "w") as f:
             json.dump(traj, f)
         return {"artifacts": [os.path.basename(out)], "tuning": applied}
+
+    if mode == "solo":
+        launches = [launch_to_velocity(l) for l in request.get("launches", [])]
+        if len(launches) != 1:
+            raise ValueError("solo mode takes exactly one launch — no opponent")
+        player = launches[0]["player"]
+        props = match_mod.load_top(tops.get(player))
+        traj = battle.simulate_battle(
+            [{"id": player, "props": props, "launch": launches[0]}],
+            params, t_max=float(request.get("t_max", 300.0)))
+        result = match_mod.decide_solo_result(traj, player)
+        telemetry_mod = _load("telemetry")
+        tell = telemetry_mod.analyze_body(
+            player, [s for s in traj["steps"] if s["body_id"] == player],
+            traj["arena"], traj["dt"], telemetry_mod.PARK_SPEED_DEFAULT)
+        tell.pop("_series", None)
+        out = os.path.join(out_dir, "solo.json")
+        with open(out, "w") as f:
+            json.dump({"result": result, "telemetry": tell, "trajectory": traj,
+                      "tops": {player: props.get("name", player)}}, f)
+        return {"artifacts": ["solo.json"], "result": result, "tuning": applied}
 
     if mode == "match":
         spec_ = {

@@ -124,7 +124,13 @@ def dish_slope(r, params):
     (the identical surface Arena.gd renders), then the gentler exit ledge out
     to R_OUT. Flat middle -> slow tops wander the pocket; steep wall -> fast
     tops ride it over a wide speed range; the rim's slope drop is the exit
-    ramp a genuinely over-speed top escapes over (ring-out)."""
+    ramp a genuinely over-speed top escapes over (ring-out).
+
+    Box stadium: the floor is flat everywhere, so this returns 0 unconditionally
+    — which alone zeroes the in-plane gravity pull (step 2c) and the slope-tilt
+    component of lean/grip downstream, with no other code path needed."""
+    if _param(params, "STADIUM_SHAPE", "bowl") == "box":
+        return 0.0
     R_BOWL = params.R_BOWL_MM
     if r <= R_BOWL:
         return (_param(params, "BOWL_WALL_SLOPE", 0.9)
@@ -133,7 +139,10 @@ def dish_slope(r, params):
 
 
 def dish_height(r, params):
-    """z(r) of the stadium surface (integral of dish_slope; PE reference)."""
+    """z(r) of the stadium surface (integral of dish_slope; PE reference).
+    Box stadium: flat floor, height 0 everywhere (see dish_slope)."""
+    if _param(params, "STADIUM_SHAPE", "bowl") == "box":
+        return 0.0
     R_BOWL = params.R_BOWL_MM
     tan_w = _param(params, "BOWL_WALL_SLOPE", 0.9)
     p = _param(params, "BOWL_PROFILE_EXP", 3.0)
@@ -141,6 +150,55 @@ def dish_height(r, params):
     if r <= R_BOWL:
         return z_rim * (r / R_BOWL) ** (p + 1.0)
     return z_rim + (r - R_BOWL) * _param(params, "WALL_LEDGE_SLOPE", 0.15)
+
+
+def is_out_of_bounds(x, y, params):
+    """Shape-generic ring-out test: has this point left the arena entirely?
+    Shared by wall_probe() (per-substep wall physics) and the engine-level
+    death check, so there is exactly one definition of "out" per shape."""
+    if _param(params, "STADIUM_SHAPE", "bowl") == "box":
+        HX = _param(params, "BOX_HALF_X_MM", 260.0)
+        HY = _param(params, "BOX_HALF_Y_MM", 170.0)
+        MARGIN = _param(params, "BOX_OUT_MARGIN_MM", 20.0)
+        return (abs(x) - HX > MARGIN) or (abs(y) - HY > MARGIN)
+    R_OUT = _param(params, "R_OUT_MM", 110.0)
+    return math.hypot(x, y) > R_OUT
+
+
+def wall_probe(b, params):
+    """Shape-generic arena-wall probe for one body: returns
+    (in_zone, e_x, e_y, depth, out_of_bounds).
+      in_zone       - True while the body is inside the wall zone (past the
+                      inner boundary, not yet fully out) — strike/spring physics
+                      apply
+      e_x, e_y      - outward unit normal at the body's position (radial for
+                      a bowl, axis-aligned toward the nearest wall for a box)
+      depth         - scalar penetration past the inner boundary (analogous to
+                      r - R_BOWL), used by the resting spring
+      out_of_bounds - True once the body has left the arena entirely (ring-out)
+
+    The strike/rest/spin-scrub physics in simulate_battle() is written once
+    against these generalized values — only the geometry differs per shape."""
+    if _param(params, "STADIUM_SHAPE", "bowl") == "box":
+        HX = _param(params, "BOX_HALF_X_MM", 260.0)
+        HY = _param(params, "BOX_HALF_Y_MM", 170.0)
+        dx, dy = abs(b.x) - HX, abs(b.y) - HY
+        if dx >= dy:
+            e_x = math.copysign(1.0, b.x) if b.x != 0.0 else 1.0
+            e_y, depth = 0.0, dx
+        else:
+            e_x = 0.0
+            e_y, depth = math.copysign(1.0, b.y) if b.y != 0.0 else 1.0, dy
+        out = is_out_of_bounds(b.x, b.y, params)
+        return (depth > 0.0 and not out), e_x, e_y, depth, out
+
+    r = math.hypot(b.x, b.y)
+    R_BOWL = params.R_BOWL_MM
+    R_OUT = _param(params, "R_OUT_MM", 110.0)
+    if r <= 1e-9:
+        return False, 0.0, 0.0, r - R_BOWL, False
+    e_x, e_y = b.x / r, b.y / r
+    return (R_BOWL < r <= R_OUT), e_x, e_y, (r - R_BOWL), (r > R_OUT)
 
 
 def contact_tilt_factor(b, r, params):
@@ -584,20 +642,20 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 b.vx_imp *= imp_decay
                 b.vy_imp *= imp_decay
 
-                # 4. bowl wall. A body CROSSING into the wall zone with real
-                #    outward speed takes an inelastic radial reflection
-                #    (recoil: energy lost, direction reversed) + a budgeted
-                #    spin scrub — a hard rim strike is no longer a lossless
-                #    slide. Slow contact rests on the soft spring (rolling
-                #    along the ridge), and hits above WALL_CLIMB skip the
-                #    reflection so knockback can still climb the rim and
-                #    ring-out (Unit 3 semantics unchanged). Applies only
-                #    inside R_OUT: past the arena boundary the body has left
-                #    the bowl and must not be shoved back in.
-                r = math.hypot(b.x, b.y)
-                R_OUT = _param(params, "R_OUT_MM", 110.0)
-                if R_BOWL < r <= R_OUT:
-                    e_rx, e_ry = b.x / r, b.y / r
+                # 4. arena wall (shape-generic via wall_probe: bowl = radial,
+                #    box = nearest axis-aligned wall). A body CROSSING into
+                #    the wall zone with real outward speed takes an inelastic
+                #    reflection along the wall normal (recoil: energy lost,
+                #    direction reversed) + a budgeted spin scrub — a hard
+                #    rim/wall strike is no longer a lossless slide. Slow
+                #    contact rests on the soft spring (rolling along the
+                #    wall), and hits above WALL_CLIMB skip the reflection so
+                #    knockback can still climb out and ring-out (Unit 3
+                #    semantics unchanged). Applies only inside the arena
+                #    boundary: past it the body has left and must not be
+                #    shoved back in.
+                in_zone, e_rx, e_ry, depth, out_of_bounds = wall_probe(b, params)
+                if in_zone:
                     v_r = ((b.vx_imp + b.vx_drv + b.vx_grv) * e_rx
                            + (b.vy_imp + b.vy_drv + b.vy_grv) * e_ry)
                     W_E = _param(params, "WALL_RESTITUTION", 0.45)
@@ -636,12 +694,12 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                         })
                     else:
                         # resting/climbing contact: soft restoring spring
-                        a_wall = K_WALL * (r - R_BOWL)
+                        a_wall = K_WALL * depth
                         b.vx_imp -= a_wall * e_rx * dt_sub
                         b.vy_imp -= a_wall * e_ry * dt_sub
                     b.in_wall_zone = True
-                elif r > R_OUT:
-                    # ring-out: geometry alone (center crossed R_OUT), Unit 3
+                elif out_of_bounds:
+                    # ring-out: geometry alone (left the arena), Unit 3
                     b.alive = False
                     b.death_t = t
                     b.death_cause = "ring_out"
@@ -673,10 +731,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         "schema": 2,
         "t_start": t_start,
         "dt": DT,
-        "arena": {"R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0),
+        "arena": {"shape": _param(params, "STADIUM_SHAPE", "bowl"),
+                  "R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0),
                   "bowl_wall_slope": _param(params, "BOWL_WALL_SLOPE", 0.9),
                   "bowl_profile_exp": _param(params, "BOWL_PROFILE_EXP", 3.0),
-                  "wall_ledge_slope": _param(params, "WALL_LEDGE_SLOPE", 0.15)},
+                  "wall_ledge_slope": _param(params, "WALL_LEDGE_SLOPE", 0.15),
+                  "box_half_x_mm": _param(params, "BOX_HALF_X_MM", 260.0),
+                  "box_half_y_mm": _param(params, "BOX_HALF_Y_MM", 170.0),
+                  "box_out_margin_mm": _param(params, "BOX_OUT_MARGIN_MM", 20.0)},
         "bodies": {
             b.id: {
                 "name": b.props.get("name", b.id),

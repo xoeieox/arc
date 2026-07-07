@@ -189,6 +189,22 @@ def decide_result(traj, r_out, spin_topple_rad):
             "t_end": t_end, "tie_break": False}
 
 
+def decide_solo_result(traj, player):
+    """Terminal state for a one-body run: no opponent, so no win/lose — just
+    whether and how the top went out. Reads the engine's own death fields
+    (traj["bodies"][player]) rather than recomputing geometry (unlike
+    decide_result/_first_out above, this is correct for ANY stadium shape:
+    simulate_battle's own wall_probe-based death detection already handles
+    bowl and box alike — there's nothing shape-specific left to recompute)."""
+    body = traj.get("bodies", {}).get(player)
+    if body is None:
+        raise ValueError(f"decide_solo_result: no body {player!r} in trajectory")
+    if body.get("death_t") is None:
+        return {"result": "unresolved", "cause": None, "t_end": None}
+    return {"result": "ended", "cause": body.get("death_cause"),
+            "t_end": body["death_t"]}
+
+
 # --------------------------------------------------------------------------
 # Match runner — segments from an ordered launch log (replayable)
 # --------------------------------------------------------------------------

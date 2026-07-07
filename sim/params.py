@@ -121,6 +121,22 @@ R_OUT_MM = 180.0           # arena boundary: center crossing = ring-out (Unit
                            # 3). 20mm flat catch strip past R_BOWL (was a
                            # 30mm sloped ledge, 80->110)
 
+# Stadium shape (battle.py only; solo/preview modes only — see arc_pipeline.py).
+# "bowl" (default) is the circular dish above. "box" is a flat rectangular
+# floor with vertical walls: dish_slope()/dish_height() return 0 for box, which
+# alone zeroes the in-plane gravity pull and slope-tilt lean everywhere
+# downstream (no other physics change needed) — a flat floor, by construction.
+# Deliberately a string, not a tuning.py PARAM_SPEC entry (that machinery is
+# float-only): this is an arena selection set per-request, not a hand-tuned
+# constant. See wall_probe()/is_out_of_bounds() for the box wall geometry.
+STADIUM_SHAPE = "bowl"
+BOX_HALF_X_MM = 260.0      # box interior half-width (mm): 520mm across
+BOX_HALF_Y_MM = 170.0      # box interior half-depth (mm): 340mm across —
+                           # deliberately rectangular and roomier than the
+                           # bowl's 360mm diameter ("spacious flat floor")
+BOX_OUT_MARGIN_MM = 20.0   # flat catch strip past the wall before ring-out
+                           # (mirrors the bowl's 20mm R_OUT - R_BOWL gap)
+
 # Wall strike (battle.py step 4; gate: sim/score_wall.py). A body CROSSING
 # into the wall zone with meaningful outward speed takes an inelastic radial
 # reflection (recoil, energy lost) + a budgeted spin scrub — instead of the

@@ -74,10 +74,24 @@ def _downsample(vals, width):
     return out
 
 
+def _effective_geometry(arena):
+    """Radial-equivalent (R_bowl, R_out) for occupancy banding/plotting.
+    Box stadium has no radial geometry — approximate with the min half-extent
+    as the nominal wall-zone radius (exact for a square box, an honest
+    approximation for a rectangular one: occupancy bands and wall-zone-time
+    read as rough tells here, not exact geometry)."""
+    if arena.get("shape") == "box":
+        hx = arena.get("box_half_x_mm", 260.0)
+        hy = arena.get("box_half_y_mm", 170.0)
+        margin = arena.get("box_out_margin_mm", 20.0)
+        r_bowl = min(hx, hy)
+        return r_bowl, r_bowl + margin
+    return arena.get("R_bowl_mm", 80.0), arena.get("R_out_mm", 110.0)
+
+
 def analyze_body(body_id, steps, arena, dt, park_speed):
     """Derive the behavior tells for one body over its alive lifetime."""
-    R_bowl = arena.get("R_bowl_mm", 80.0)
-    R_out = arena.get("R_out_mm", 110.0)
+    R_bowl, R_out = _effective_geometry(arena)
 
     # restrict to the alive span (parking after death is meaningless)
     alive = [s for s in steps if s.get("alive", True)]
@@ -193,9 +207,11 @@ def render_report(traj, park_speed):
         tells.append(t)
 
     lines = []
-    R_bowl = arena.get("R_bowl_mm", 80.0)
-    R_out = arena.get("R_out_mm", 110.0)
-    lines.append(f"arena: R_bowl={R_bowl}mm  R_out={R_out}mm  park_speed<{park_speed}mm/s")
+    R_bowl, R_out = _effective_geometry(arena)
+    shape_note = " (box stadium: radii below are a nominal approximation)" \
+        if arena.get("shape") == "box" else ""
+    lines.append(f"arena: R_bowl={R_bowl}mm  R_out={R_out}mm  "
+                 f"park_speed<{park_speed}mm/s{shape_note}")
     lines.append("")
     for t in tells:
         verdict, why = classify(t)
@@ -244,8 +260,7 @@ def write_png(tells, arena, path):
     except Exception as e:
         print(f"(png skipped: matplotlib unavailable — {e})", file=sys.stderr)
         return False
-    R_bowl = arena.get("R_bowl_mm", 80.0)
-    R_out = arena.get("R_out_mm", 110.0)
+    R_bowl, R_out = _effective_geometry(arena)
     fig, ax = plt.subplots(1, 3, figsize=(15, 4.6))
     for t in tells:
         s = t["_series"]

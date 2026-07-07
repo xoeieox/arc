@@ -33,6 +33,13 @@ var match_data: Dictionary = {}
 var vs_cpu: bool = false
 var cpu_ready: bool = false
 
+# Solo mode: launch one top alone, no opponent, no win condition — pairs with
+# the physics tuning panel as a lightweight way to see what a tuning change
+# did. Orthogonal to vs_cpu (title screen sets both explicitly per mode).
+var solo_mode: bool = false
+var solo_arena_shape: String = "bowl"   # "bowl" | "box" — solo setup toggle only
+var _deferred_solo: bool = false
+
 # setup-phase ghosts: the loaded top standing at its launch spot, moved live
 var _ghosts: Dictionary = {}         # player -> TopBody
 var _ghost_rot: float = 0.0
@@ -86,6 +93,7 @@ var autopilot: bool = false
 var _auto_stage: int = 0
 var _auto_paths: Dictionary = {}
 var _auto_cpu: bool = false
+var _auto_solo: bool = false
 var _auto_result_frames: int = 0
 
 func _ready() -> void:
@@ -135,6 +143,11 @@ func _parse_autopilot_args() -> void:
 	for i in range(args.size()):
 		if args[i] == "--autopilot":
 			autopilot = true
+		elif args[i].begins_with("MODE="):
+			var kv := args[i].split("=", true, 1)
+			if kv[1] == "solo":
+				_auto_solo = true
+				solo_mode = true
 		elif args[i].begins_with("P1=") or args[i].begins_with("P2="):
 			var kv := args[i].split("=", true, 1)
 			if kv[0] == "P2" and kv[1] == "cpu":
@@ -142,9 +155,12 @@ func _parse_autopilot_args() -> void:
 				vs_cpu = true
 			else:
 				_auto_paths[kv[0]] = kv[1]
-	if autopilot and (not _auto_paths.has("P1")
-			or (not _auto_cpu and not _auto_paths.has("P2"))):
-		push_error("autopilot needs P1=<path> and P2=<path or 'cpu'>")
+	if autopilot and not _auto_paths.has("P1"):
+		push_error("autopilot needs P1=<path>")
+		autopilot = false
+		return
+	if autopilot and not _auto_solo and not _auto_cpu and not _auto_paths.has("P2"):
+		push_error("autopilot needs P2=<path or 'cpu'> (or MODE=solo)")
 		autopilot = false
 
 func _autopilot_next(ok: bool, error: String) -> void:
@@ -153,11 +169,20 @@ func _autopilot_next(ok: bool, error: String) -> void:
 		get_tree().quit(1)
 		return
 	match _auto_stage:
-		1:  # setup done -> CPU pick (cpu run) or straight to preview P1
+		1:  # setup done -> CPU pick, solo smoke, or straight to preview P1
 			setup["P1"]["loaded"] = true
 			if _auto_cpu:
 				_auto_stage = 10
 				pipeline.request({"mode": "cpu_pick", "player": "P2", "seed": 7})
+				return
+			if _auto_solo:
+				_auto_stage = 30
+				pipeline.request({
+					"mode": "preview",
+					"tops": {"P1": pipeline.artifact_path("props_P1.json")},
+					"launches": [_launch_dict("P1")],
+					"t_max": 10.0,
+				})
 				return
 			_auto_stage = 2
 			setup["P2"]["loaded"] = true
@@ -221,6 +246,15 @@ func _autopilot_next(ok: bool, error: String) -> void:
 			_request_match()
 		3:  # match done -> battle (handled by normal flow); quit later
 			_auto_stage = 4
+		30:  # solo preview done -> show line, fire the solo request directly
+			var traj: Variant = pipeline.read_json("preview_P1.json")
+			if traj != null:
+				preview_line.show_trajectory(traj, PLAYER_COLORS["P1"], Callable(Arena, "bowl_height"))
+			print("AUTOPILOT SOLO: preview ok")
+			_auto_stage = 31
+			_request_solo()
+		31:  # solo run done -> battle (handled by normal flow); quit later
+			_auto_stage = 4
 
 # ======================================================================
 # UI construction
@@ -258,6 +292,7 @@ func _build_title() -> void:
 	start.text = "  Start 1v1 Match (hot-seat)  "
 	start.pressed.connect(func() -> void:
 		vs_cpu = false
+		solo_mode = false
 		_start_setup())
 	box.add_child(start)
 	box.add_child(_spacer(8))
@@ -265,8 +300,22 @@ func _build_title() -> void:
 	cpu_btn.text = "  Battle the CPU  "
 	cpu_btn.pressed.connect(func() -> void:
 		vs_cpu = true
+		solo_mode = false
 		_start_setup())
 	box.add_child(cpu_btn)
+	box.add_child(_spacer(8))
+	var solo_btn := Button.new()
+	solo_btn.text = "  Solo Test  "
+	solo_btn.pressed.connect(func() -> void:
+		vs_cpu = false
+		solo_mode = true
+		_start_setup())
+	box.add_child(solo_btn)
+	var solo_note := Label.new()
+	solo_note.text = "launch one top alone and watch it play out"
+	solo_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	solo_note.modulate = Color(1, 1, 1, 0.4)
+	box.add_child(solo_note)
 	box.add_child(_spacer(8))
 	var tune_btn := Button.new()
 	tune_btn.text = "  Physics Tuning…  "
@@ -345,6 +394,17 @@ func _build_setup_panel() -> void:
 	dir_check.text = "Reverse spin (CW)"
 	box.add_child(dir_check)
 	_setup_widgets["dir"] = dir_check
+
+	var box_shape_check := CheckButton.new()
+	box_shape_check.text = "Box stadium (flat floor + walls)"
+	box_shape_check.visible = false  # solo mode only
+	box_shape_check.toggled.connect(func(pressed: bool) -> void:
+		solo_arena_shape = "box" if pressed else "bowl"
+		Arena.set_shape(solo_arena_shape)
+		arena.rebuild_geometry()
+		_mark_preview_dirty())
+	box.add_child(box_shape_check)
+	_setup_widgets["box_shape"] = box_shape_check
 	box.add_child(_spacer(8))
 
 	var live := Label.new()
@@ -511,6 +571,9 @@ func _start_setup() -> void:
 	_deferred_match = false
 	setup["P1"]["loaded"] = false
 	setup["P2"]["loaded"] = false
+	solo_arena_shape = "bowl"  # every fresh setup starts at the bowl default
+	Arena.set_shape("bowl")
+	arena.rebuild_geometry()
 	_refresh_setup_ui()
 	_show_only(setup_panel)
 	cam_rig.jump_to(Vector3.ZERO, 300.0)
@@ -519,8 +582,10 @@ func _start_setup() -> void:
 
 func _refresh_setup_ui() -> void:
 	var s: Dictionary = setup[setup_player]
-	_setup_widgets["header"].text = "%s — set up your shot" % setup_player
-	_setup_widgets["header"].add_theme_color_override("font_color", PLAYER_COLORS[setup_player])
+	_setup_widgets["header"].text = ("Solo run — set up your shot" if solo_mode
+			else "%s — set up your shot" % setup_player)
+	_setup_widgets["header"].add_theme_color_override("font_color",
+			Color(1, 1, 1, 0.9) if solo_mode else PLAYER_COLORS[setup_player])
 	_setup_widgets["path"].text = s["path"] if s["path"] != "" else "(no design loaded)"
 	_setup_widgets["stats"].text = ""
 	_setup_widgets["angle"].set_value_no_signal(s["angle_deg"])
@@ -528,7 +593,10 @@ func _refresh_setup_ui() -> void:
 	_setup_widgets["power"].set_value_no_signal(s["power"])
 	_setup_widgets["rpm"].set_value_no_signal(s["spin_rpm"])
 	_setup_widgets["dir"].set_pressed_no_signal(s["spin_dir"] < 0)
+	_setup_widgets["box_shape"].visible = solo_mode
+	_setup_widgets["box_shape"].set_pressed_no_signal(solo_arena_shape == "box")
 	_setup_widgets["lock_btn"].disabled = not s["loaded"]
+	_setup_widgets["lock_btn"].text = "  Launch  " if solo_mode else "  Lock in  "
 	_setup_widgets["live"].text = ""
 	if vs_cpu and cpu_ready:
 		_setup_widgets["live"].text = "the CPU locked in the red path — aim against it"
@@ -571,12 +639,22 @@ func _on_folder_chosen(dir: String) -> void:
 func _spawn_r() -> float:
 	return SPAWN_R / 160.0 * Arena.R_BOWL
 
+## Box stadium: same fixed-fraction idea, scaled off the box's half-extents
+## instead of the bowl radius (solo mode only — see solo_arena_shape).
+func _spawn_xy(ang: float) -> Vector2:
+	if solo_mode and solo_arena_shape == "box":
+		var r: float = SPAWN_R / 160.0 * min(Arena.BOX_HX, Arena.BOX_HY)
+		return Vector2(r * cos(ang), r * sin(ang))
+	var r0 := _spawn_r()
+	return Vector2(r0 * cos(ang), r0 * sin(ang))
+
 func _launch_dict(player: String) -> Dictionary:
 	var s: Dictionary = setup[player]
 	var ang: float = deg_to_rad(s["angle_deg"])
+	var pos := _spawn_xy(ang)
 	return {
 		"player": player, "t": 0.0,
-		"x": _spawn_r() * cos(ang), "y": _spawn_r() * sin(ang),
+		"x": pos.x, "y": pos.y,
 		"aim_deg": s["aim_deg"], "power_mm_s": s["power"],
 		"spin_rpm": s["spin_rpm"], "spin_dir": s["spin_dir"],
 	}
@@ -594,7 +672,9 @@ func _request_preview_silent() -> void:
 
 func _lock_in() -> void:
 	preview_line.clear()
-	if not vs_cpu and setup_player == "P1":
+	if solo_mode:
+		_request_solo()
+	elif not vs_cpu and setup_player == "P1":
 		setup_player = "P2"
 		_refresh_setup_ui()
 	else:
@@ -616,6 +696,22 @@ func _request_match() -> void:
 		},
 		"launches": [_launch_dict("P1"), _launch_dict("P2")],
 		"t_max": 600.0,
+	}))
+
+func _request_solo() -> void:
+	if pipeline.is_busy():  # a live preview is in flight; go when it lands
+		_deferred_solo = true
+		return
+	state = State.SIMULATING
+	_pending_action = "solo"
+	busy_label.text = "solo run underway — Collider is simulating…"
+	_show_only(busy_panel)
+	pipeline.request(_with_tuning({
+		"mode": "solo",
+		"tops": {"P1": pipeline.artifact_path("props_P1.json")},
+		"launches": [_launch_dict("P1")],
+		"t_max": 300.0,
+		"arena_shape": solo_arena_shape,
 	}))
 
 # ======================================================================
@@ -645,7 +741,8 @@ func _on_tuning_changed(snap: Dictionary) -> void:
 	# stadium dials re-shape the rendered dish (same surface the sim runs on);
 	# only rebuild the mesh when those actually moved
 	var geom := {}
-	for k in ["R_BOWL_MM", "R_OUT_MM", "BOWL_WALL_SLOPE", "BOWL_PROFILE_EXP"]:
+	for k in ["R_BOWL_MM", "R_OUT_MM", "BOWL_WALL_SLOPE", "BOWL_PROFILE_EXP",
+			"BOX_HALF_X_MM", "BOX_HALF_Y_MM", "BOX_OUT_MARGIN_MM"]:
 		if snap.has(k):
 			geom[k] = snap[k]
 	if geom != _geom_applied:
@@ -753,17 +850,20 @@ func _update_ghosts(delta: float) -> void:
 			continue
 		var s: Dictionary = setup[p]
 		var ang: float = deg_to_rad(s["angle_deg"])
-		body.pose(_spawn_r() * cos(ang), _spawn_r() * sin(ang), 0.0,
+		var pos := _spawn_xy(ang)
+		body.pose(pos.x, pos.y, 0.0,
 				_ghost_rot * s["spin_dir"], 0.0, 0.0, true, delta,
 				Callable(Arena, "bowl_height"))
 
 func _on_pipeline_finished(ok: bool, error: String) -> void:
 	busy_panel.visible = false
-	if autopilot and _auto_stage in [1, 2, 10, 11, 20]:
+	if autopilot and _auto_stage in [1, 2, 10, 11, 20, 30]:
 		_autopilot_next(ok, error)
 		return
 	if autopilot and _auto_stage == 3 and ok:
 		_auto_stage = 4  # fall through to normal match handling below
+	if autopilot and _auto_stage == 31 and ok:
+		_auto_stage = 4  # fall through to normal solo handling below
 	var action := _pending_action
 	_pending_action = ""
 	if not ok:
@@ -776,6 +876,7 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 			state = State.SETUP
 			_show_only(setup_panel)
 		_deferred_match = false
+		_deferred_solo = false
 		return
 	if action.begins_with("setup_"):
 		var player := action.trim_prefix("setup_")
@@ -838,9 +939,19 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 			return
 		match_data = m
 		_enter_battle()
+	elif action == "solo":
+		var s: Variant = pipeline.read_json("solo.json")
+		if s == null:
+			_alert("solo.json missing")
+			return
+		match_data = s
+		_enter_battle()
 	if _deferred_match and not pipeline.is_busy():
 		_deferred_match = false
 		_request_match()
+	if _deferred_solo and not pipeline.is_busy():
+		_deferred_solo = false
+		_request_solo()
 
 func _alert(msg: String) -> void:
 	var dlg := AcceptDialog.new()
@@ -864,10 +975,12 @@ func _enter_battle() -> void:
 	state = State.BATTLE
 	var traj: Dictionary = match_data["trajectory"]
 	playback.load_trajectory(traj)
-	# a decided match ends shortly after the decision — battle.py records the
-	# full match window, but nobody wants to watch two dead tops for minutes
+	# a decided match/solo run ends shortly after the decision — battle.py
+	# records the full window, but nobody wants to watch dead top(s) for
+	# minutes. Any result carrying a t_end (win/draw/solo "ended") trims;
+	# "unresolved" (t_end null) plays the full window.
 	var res: Variant = match_data.get("result")
-	if res is Dictionary and str(res.get("result")) in ["win", "draw"]:
+	if res is Dictionary and res.get("t_end") != null:
 		playback.t_end = min(playback.t_end, float(res.get("t_end", playback.t_end)) + 5.0)
 	playback.speed = 1.0
 	playback.paused = false
@@ -904,6 +1017,9 @@ func _start_replay() -> void:
 
 func _enter_result() -> void:
 	state = State.RESULT
+	if solo_mode:
+		_enter_solo_result()
+		return
 	var r: Dictionary = match_data["result"]
 	var tops: Dictionary = match_data.get("tops", {})
 	var banner: Label = _hud_widgets["banner"]
@@ -927,6 +1043,33 @@ func _enter_result() -> void:
 		_:
 			banner.text = "NO RESULT"
 			detail.text = "match window elapsed with both tops still spinning"
+	result_panel.visible = true
+	battle_hud.visible = true
+
+## Solo mode's result screen: no winner/loser — just how the run ended plus
+## the telemetry tells (sim/telemetry.py's analyze_body, computed inline by
+## arc_pipeline.py's "solo" mode).
+func _enter_solo_result() -> void:
+	var r: Dictionary = match_data.get("result", {})
+	var tell: Dictionary = match_data.get("telemetry", {})
+	var banner: Label = _hud_widgets["banner"]
+	var detail: Label = _hud_widgets["detail"]
+	banner.add_theme_color_override("font_color", Color(0.85, 0.88, 0.95))
+	var revs := float(tell.get("revolutions_about_center", 0.0))
+	var parked_pct := int(float(tell.get("parked_fraction", 0.0)) * 100.0)
+	var path_mm := float(tell.get("path_length_mm", 0.0))
+	var peak := float(tell.get("peak_speed_mm_s", 0.0))
+	if str(r.get("result")) == "ended":
+		var cause := str(r.get("cause"))
+		var cause_txt: String = {"ring_out": "ring-out", "sleep_out": "sleep-out",
+				"topple": "topple"}.get(cause, cause)
+		banner.text = "RUN COMPLETE"
+		detail.text = "%s at %.1fs  ·  %.1f revs · %d%% parked · %.0fmm path · peak %.0f mm/s" % [
+			cause_txt, float(r.get("t_end", 0.0)), revs, parked_pct, path_mm, peak]
+	else:
+		banner.text = "STILL SPINNING"
+		detail.text = "run window elapsed  ·  %.1f revs · %d%% parked · %.0fmm path · peak %.0f mm/s" % [
+			revs, parked_pct, path_mm, peak]
 	result_panel.visible = true
 	battle_hud.visible = true
 
@@ -974,9 +1117,13 @@ func _process(delta: float) -> void:
 		_auto_result_frames += 1
 		if _auto_result_frames > 20:
 			var r: Dictionary = match_data["result"]
-			print("AUTOPILOT OK: %d collisions, result=%s winner=%s cause=%s t_end=%s" % [
-				playback.collisions.size(), str(r.get("result")), str(r.get("winner")),
-				str(r.get("cause")), str(r.get("t_end"))])
+			if solo_mode:
+				print("AUTOPILOT OK (solo): result=%s cause=%s t_end=%s" % [
+					str(r.get("result")), str(r.get("cause")), str(r.get("t_end"))])
+			else:
+				print("AUTOPILOT OK: %d collisions, result=%s winner=%s cause=%s t_end=%s" % [
+					playback.collisions.size(), str(r.get("result")), str(r.get("winner")),
+					str(r.get("cause")), str(r.get("t_end"))])
 			get_tree().quit(0)
 
 func _unhandled_key_input(event: InputEvent) -> void:
