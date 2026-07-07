@@ -244,10 +244,17 @@ func set_hint(msg: String) -> void:
 	_hint.text = "  " + msg
 
 func _on_assemble() -> void:
+	# a ratchet that ships as multiple physical pieces (e.g. a numbered side +
+	# height core pair) carries a "files" list; send all of them, or just
+	# "file" for a single-piece ratchet (null -> generated standard)
+	var ratchet_sel: Dictionary = selection["ratchet"]
+	var ratchet_val: Variant = ratchet_sel.get("files")
+	if ratchet_val == null:
+		ratchet_val = ratchet_sel.get("file")
 	emit_signal("assemble_requested", {
 		"player": player,
 		"name": _name_edit.text,
 		"blade": selection["blade"].get("folder"),
-		"ratchet": selection["ratchet"].get("file"),  # null -> generated standard
+		"ratchet": ratchet_val,
 		"bit": selection["bit"].get("file"),
 	})

@@ -126,7 +126,49 @@ def _ensure_stl_pool(corpus_root, scale=100.0, y_up=True):
 _STRIP_MATERIAL_TAG_RE = re.compile(r"_metal$", re.IGNORECASE)
 
 
-def _scan_flat_pool_category(root, ipc, tip_fn=None):
+def _scan_ratchet_side_core_pairs(root):
+    """Real Beyblade X ratchets ship as two independently swappable pieces:
+    a single-digit 'side' (the tooth/lobe pattern bare-numbered 0-9, e.g.
+    "4.stl") and a two-digit-or-more 'core' insert whose number is the
+    corpus's own height code (e.g. "50.stl"/"60.stl"/"70.stl"/"80.stl" —
+    taller core = taller assembled ratchet). Both meshes are centered on the
+    same CAD origin at the same radius band (verified: side and core are
+    concentric, not z-stacked), so a pairing is just the two files placed in
+    one combo folder — the existing multi-piece-ratchet convention (see
+    build_combo's ratchet_src list handling), no boolean merge or per-part
+    alignment needed. Cross-multiplies every side against every core so any
+    pairing on disk is buildable, not just ones a designer happened to name
+    together; catalog name follows the product convention '<side>-<core>'
+    (e.g. "4-50")."""
+    sides, cores = [], []
+    for f in sorted(os.listdir(root)):
+        if not f.lower().endswith(".stl"):
+            continue
+        stem = os.path.splitext(f)[0]
+        core_stem = _STRIP_MATERIAL_TAG_RE.sub("", stem)
+        if not core_stem.isdigit():
+            continue
+        n = int(core_stem)
+        path = os.path.join(root, f)
+        (sides if n < 10 else cores).append((n, path))
+
+    out = []
+    for side_n, side_path in sorted(sides):
+        side_meta = _stl_meta(side_path)
+        for core_n, core_path in sorted(cores):
+            core_meta = _stl_meta(core_path)
+            out.append({
+                "name": f"{side_n}-{core_n}",
+                "files": [side_path, core_path], "file": side_path,
+                "z_min": min(side_meta["z_min"], core_meta["z_min"]),
+                "z_max": max(side_meta["z_max"], core_meta["z_max"]),
+                "r_max": max(side_meta["r_max"], core_meta["r_max"]),
+                "side": side_n, "height_code": core_n,
+            })
+    return out
+
+
+def _scan_flat_pool_category(root, ipc, tip_fn=None, skip_numeric=False):
     """Group a flat pool category dir ('Name (n).stl', possibly material-
     tagged) into one catalog entry per design name. Multiple numbered files
     sharing a Name are physical parts of ONE named part (e.g. real-world
@@ -134,13 +176,18 @@ def _scan_flat_pool_category(root, ipc, tip_fn=None):
     per the "(n)" convention import_pool_corpus.py already uses for Blade.
     The '_metal' tag import_flat appends isn't part of that grouping key,
     so it's stripped before grouping (never before material inference,
-    which stays filename-based via analyze.infer_material)."""
+    which stays filename-based via analyze.infer_material). skip_numeric
+    excludes bare-numeric stems (e.g. ratchet side/core files), which
+    _scan_ratchet_side_core_pairs already catalogs as cross-product pairs —
+    without this they'd also show up here as broken single-piece entries."""
     groups = {}
     for f in sorted(os.listdir(root)):
         if not f.lower().endswith(".stl"):
             continue
         stem = os.path.splitext(f)[0]
         core = _STRIP_MATERIAL_TAG_RE.sub("", stem)
+        if skip_numeric and core.isdigit():
+            continue
         name, n = ipc._design_group(core)
         groups.setdefault(name, []).append((n, f))
 
@@ -196,7 +243,12 @@ def _scan_pool_layer(corpus_root, pool_scale=100.0, pool_y_up=True):
     if os.path.isdir(bit_root):
         pool["bits"] = _scan_flat_pool_category(bit_root, ipc, infer_bit_tip)
     if os.path.isdir(ratchet_root):
-        pool["ratchets"] = _scan_flat_pool_category(ratchet_root, ipc)
+        # bare-numeric side/core files cross-multiply into named pairs;
+        # everything else (named multi-piece ratchets like "M-85", or
+        # single-file ones like "Simple 9") keeps the old one-entry-per-
+        # design grouping, numeric stems excluded so they aren't double-listed
+        pool["ratchets"] = (_scan_ratchet_side_core_pairs(ratchet_root) +
+                            _scan_flat_pool_category(ratchet_root, ipc, skip_numeric=True))
     if pool["bits"] or pool["ratchets"]:
         entries.append(pool)
     return entries
@@ -291,7 +343,8 @@ def list_parts(show_bits, show_blades, show_ratchets=False):
         if show_ratchets and d.get("ratchets"):
             for r in d["ratchets"]:
                 parts_note = f" ({len(r['files'])} parts)" if len(r.get("files") or []) > 1 else ""
-                lines.append(f"    ratchet: {os.path.basename(r['file']):24s} "
+                label = r.get("name") or os.path.basename(r["file"])
+                lines.append(f"    ratchet: {label:24s} "
                              f"z=[{r['z_min']},{r['z_max']}] r={r['r_max']}{parts_note}")
         if lines:
             print(f"{d['name']}")

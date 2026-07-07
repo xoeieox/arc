@@ -210,6 +210,21 @@ first (`numpy`, `trimesh`, `matplotlib`).
    complaints directionally (recoil dials must land a >=1.10x harder first hit;
    drive dials must beat default travel by >=1.10x incl. late-life). Docs:
    `docs/tuning-acceptance-criteria.md`, `docs/tuning-guide.md` (the tuner handoff).
+   Ratchet side/core composability LANDED 2026-07-06 (`sim/score_builder.py`
+   still 5/5, no regression): the real "Beyblade X STL" ratchet pool ships each
+   numbered tooth-pattern side (0-9) and each height-code core (50/60/70/80,
+   taller code = taller core) as separate physical meshes, concentric at the
+   same CAD origin (verified: no per-part alignment needed, matches the
+   existing multi-piece-ratchet convention "M-85" already used). `sim/combo.py`
+   now cross-multiplies every side against every core into named `<side>-
+   <core>` catalog entries (e.g. "4-50") reusing `build_combo`'s existing
+   `ratchet_src`-as-file-list path — no mesh-merge step required. Fixed a
+   latent bug in `BuilderPanel.gd` (`_on_assemble`) that only ever sent a
+   multi-piece ratchet's first file, silently dropping the second piece; this
+   affected the pre-existing "M-85" 2-piece ratchet too, not just the new
+   side/core pairs. All 36 side x core pairs build and validate cleanly
+   against a real blade+bit; taller cores measurably raise mass and COM height
+   as expected.
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
