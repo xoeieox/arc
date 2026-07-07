@@ -167,6 +167,25 @@ def run(request, out_dir):
                               if os.path.exists(os.path.join(out_dir, f))],
                 "combo_dir": combo_dir}
 
+    if mode == "card":
+        # analysis card for a part (.stl) or combo folder — local files only
+        rc = _load("render_card")
+        src = request.get("path")
+        if not src:
+            raise ValueError("card request needs 'path': a combo folder or one .stl")
+        base = os.path.basename(os.path.normpath(src))
+        if base.lower().endswith(".stl"):
+            base = os.path.splitext(base)[0]
+        out_png, card = rc.render_card(src, out_png=os.path.join(
+            out_dir, f"card_{_safe_name(base, 'design')}.png"))
+        card_json = os.path.splitext(out_png)[0] + ".json"
+        with open(card_json, "w") as f:
+            json.dump(card, f, indent=2, sort_keys=True)
+        return {"artifacts": [os.path.basename(out_png),
+                              os.path.basename(card_json)],
+                "card": {k: card[k] for k in ("name", "type", "type_scores",
+                                              "stats", "warnings")}}
+
     if mode == "cpu_pick":
         builder = _load("builder")
         player = str(request.get("player", "P2"))

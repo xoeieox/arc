@@ -48,45 +48,63 @@ def _ledge_top_z(mesh, nbins=16, frac=0.7):
     return float(edges[wide.max() + 1])
 
 
-def _align_spin_axis_to_z(mesh):
-    """Rotate a part upright so its spin axis is +Z (the corpus convention).
+def spin_axis_align_transform(I):
+    """4x4 rotation taking the spin axis implied by inertia tensor I to +Z,
+    or None when no rotation is needed/possible.
 
-    A symmetric part's inertia has two near-equal principal moments and one
+    A symmetric body's inertia has two near-equal principal moments and one
     distinct one; its spin (symmetry) axis is the eigenvector of the *distinct*
     moment — the max for a disk/ratchet (oblate), the min for a driver shaft
     (prolate). Picking max unconditionally would tip a tall bit onto its side,
-    so we choose whichever moment is the odd-one-out. Parts already within 30°
-    of +Z are left alone (no-op for the upright corpus); a part exported lying
-    on its edge (e.g. a ratchet whose disk face is in X-Z, axis along Y) is
-    rotated flat so it stacks as a thin disk not a tall tower. Render-only.
+    so we choose whichever moment is the odd-one-out. An axis already within
+    30° of +Z yields None (no-op for the upright corpus).
+
+    This is THE orientation-from-mass-distribution rule (single source of
+    truth): per-part for the GLB stack via _align_spin_axis_to_z, and
+    assembly-wide for render_card's canonical card pose (same routine, whole
+    combo's density-weighted inertia, one rotation for all parts — never
+    per-part alignment between files).
     """
     import numpy as np
     try:
-        I = mesh.moment_inertia
         w, V = np.linalg.eigh(I)     # ascending eigenvalues w0<=w1<=w2
     except Exception:
-        return mesh
+        return None
     # odd-one-out: is the max (oblate/disk) or the min (prolate/rod) distinct?
     axis = V[:, 2] if (w[2] - w[1]) >= (w[1] - w[0]) else V[:, 0]
     n = np.linalg.norm(axis)
     if n < 1e-9:
-        return mesh
+        return None
     axis = axis / n
     if axis[2] < 0:
         axis = -axis
     if abs(axis[2]) > 0.866:      # within ~30° of +Z already
-        return mesh
+        return None
     z = np.array([0.0, 0.0, 1.0])
     v = np.cross(axis, z)
     s = np.linalg.norm(v)
     c = float(np.dot(axis, z))
     if s < 1e-9:
-        return mesh
+        return None
     vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
     R = np.eye(3) + vx + vx @ vx * ((1 - c) / (s * s))
     T = np.eye(4)
     T[:3, :3] = R
-    mesh.apply_transform(T)
+    return T
+
+
+def _align_spin_axis_to_z(mesh):
+    """Rotate a part upright so its spin axis is +Z (the corpus convention).
+    A part exported lying on its edge (e.g. a ratchet whose disk face is in
+    X-Z, axis along Y) is rotated flat so it stacks as a thin disk not a tall
+    tower; upright parts are untouched. Render-only. The axis rule lives in
+    spin_axis_align_transform."""
+    try:
+        T = spin_axis_align_transform(mesh.moment_inertia)
+    except Exception:
+        return mesh
+    if T is not None:
+        mesh.apply_transform(T)
     return mesh
 
 

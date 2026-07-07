@@ -259,6 +259,26 @@ first (`numpy`, `trimesh`, `matplotlib`).
    docs/box-stadium-acceptance-criteria.md, umbrellas the bowl-shape gates
    to prove isolation). All 11 gates green; headless autopilot smoke-tested
    both the existing hot-seat flow and the new `MODE=solo` flow.
+   Analysis card LANDED 2026-07-06 (6/6 PASS incl. Tier-0 reference check,
+   `sim/score_card.py`), per `docs/handoffs/2026-07-06-design-analysis-card.md`:
+   `sim/render_card.py` turns ANY part or combo (folder of 1..N STLs, or a
+   single .stl) into a shareable 5:7 card PNG — painter's-algorithm hero
+   render, voxel mass-distribution heatmap (trimesh surface voxels + numpy
+   flood-fill interior + trilinear splat; per-part voxel mass normalized to
+   the true mesh mass so analyze.py stays ground truth), Unit-4 stat bars via
+   `stats.compute_stats`, per-part breakdown (multi-piece side/core ratchets
+   read as one logical layer), and an APPROXIMATE type badge
+   (attack/defense/stamina/balance) anchored ONLY to the two Tier-0
+   references (`TYPE_CALIBRATION` in render_card.py — the single tunable
+   surface; re-anchoring as physics calibration matures is expected and
+   doesn't need re-gating). Canonical pose = precompute's odd-one-out
+   principal-axis routine (refactored into `spin_axis_align_transform`,
+   behavior-identical) applied ONCE to the whole assembly — parts render
+   exactly where their files put them, no per-part registration. Pipeline:
+   new `"card"` mode on `arc_pipeline.py` (`path` = folder or .stl) writes
+   `card_<name>.png` + `.json`. Cards land in gitignored `runtime/cards/` —
+   derived from locally-loaded designs, never bundled (zero-bundled-designs
+   invariant). Gate: `docs/card-acceptance-criteria.md`.
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -313,7 +333,9 @@ sim/
   stats.py         # props -> derived stat panel (documented STAT_DEFS formulas)
   combo.py         # mix-and-match: corpus part catalog + combo folder builder
   builder.py       # visual-builder catalog (alphabetical layers + PNG thumbs) + seeded CPU pick
-  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/solo/match/catalog/build/cpu_pick)
+  render_card.py   # analysis card: part-or-combo -> 5:7 PNG (mass heatmap, stat
+                   #  bars, approximate type badge) — visual extension of stats.py
+  arc_pipeline.py  # the Godot<->Collider contract (setup/preview/solo/match/catalog/build/cpu_pick/card)
   score.py             # Unit 1 gate   (5 criteria + zombie self-test)
   score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
   score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
@@ -329,6 +351,8 @@ sim/
                        #  physics-parity/no-regression/telemetry self-tests)
   score_box_stadium.py # box stadium gate (6 criteria: flat-floor/recoil-both-axes/
                        #  ring-out/no-op/bowl-regression/match-guard self-tests)
+  score_card.py        # analysis card gate (5+1b criteria + detector self-tests;
+                       #  hermetic synthetic archetypes, Tier-0 refs when present)
   telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy;
                    #  shape-aware for the box stadium's non-radial geometry)
   tuning.py        # physics tuning surface: 42-param catalog + JSON config overlay
