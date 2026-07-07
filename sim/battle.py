@@ -736,11 +736,19 @@ def main():
     parser.add_argument("--props-a", default="props.json")
     parser.add_argument("--props-b", default="props_ref_b.json")
     parser.add_argument("--params", default="sim/params.py")
+    parser.add_argument("--tuning", default=None,
+                        help="tuning config JSON overriding params constants "
+                             "(catalog: python sim/tuning.py --spec)")
     parser.add_argument("--scenario", default=None, help="scenario JSON path")
     parser.add_argument("--out", default="battle.json")
     args = parser.parse_args()
 
     params = load_params(args.params)
+    if args.tuning:
+        tuning = load_params(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "tuning.py"))
+        applied = tuning.apply_tuning(params, tuning.load_tuning_file(args.tuning))
+        print(f"tuning: {len(applied)} overrides from {args.tuning}")
     with open(args.props_a) as f:
         props_a = json.load(f)
     with open(args.props_b) as f:

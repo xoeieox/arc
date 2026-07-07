@@ -91,8 +91,25 @@ def run(request, out_dir):
     stats_mod = _load("stats")
     params = match_mod.load_params(os.path.join(SIM_DIR, "params.py"))
 
+    # Physics tuning overlay (settings panel / shared configs): a request may
+    # carry {"tuning": {PARAM: value}} and/or {"tuning_file": path} — file
+    # first, inline values win. Applied to the loaded params module only;
+    # params.py itself never changes. Unknown names fail loudly here.
+    tuning_mod = _load("tuning")
+    overrides = {}
+    if request.get("tuning_file"):
+        overrides.update(tuning_mod.load_tuning_file(request["tuning_file"]))
+    overrides.update(request.get("tuning") or {})
+    applied = tuning_mod.apply_tuning(params, overrides)
+
     mode = request.get("mode")
     tops = request.get("tops", {})
+
+    if mode == "tuning_spec":
+        path = os.path.join(out_dir, "tuning_spec.json")
+        tuning_mod.write_spec(path, params_mod=match_mod.load_params(
+            os.path.join(SIM_DIR, "params.py")))
+        return {"artifacts": ["tuning_spec.json"]}
 
     if mode == "setup":
         if not tops:
@@ -147,7 +164,7 @@ def run(request, out_dir):
         out = os.path.join(out_dir, f"preview_{player}.json")
         with open(out, "w") as f:
             json.dump(traj, f)
-        return {"artifacts": [os.path.basename(out)]}
+        return {"artifacts": [os.path.basename(out)], "tuning": applied}
 
     if mode == "match":
         spec_ = {
@@ -159,7 +176,8 @@ def run(request, out_dir):
         out = os.path.join(out_dir, "match.json")
         with open(out, "w") as f:
             json.dump(m, f)
-        return {"artifacts": ["match.json"], "result": m["result"]}
+        return {"artifacts": ["match.json"], "result": m["result"],
+                "tuning": applied}
 
     raise ValueError(f"unknown mode {mode!r}")
 

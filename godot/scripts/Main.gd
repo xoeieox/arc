@@ -60,9 +60,19 @@ var busy_label: Label
 var battle_hud: Control
 var result_panel: Control
 const BuilderPanelScript := preload("res://scripts/BuilderPanel.gd")
+const SettingsPanelScript := preload("res://scripts/SettingsPanel.gd")
 
 var file_dialog: FileDialog
 var builder: Control  # BuilderPanel (preloaded; avoids global class cache)
+var settings: Control  # SettingsPanel (physics tuning overlay)
+
+# Physics tuning overlay: {} = pure params.py defaults; otherwise a full
+# {PARAM: value} snapshot that rides on every preview/match request (the sim
+# applies it — Godot never computes physics). The panel autosaves it to
+# tuning/_active.json and it is restored on launch; named configs live
+# beside it and are shared by just sending the JSON file.
+var tuning: Dictionary = {}
+var _geom_applied: Dictionary = {}   # last stadium geometry pushed to Arena
 var _setup_widgets: Dictionary = {}
 var _hud_widgets: Dictionary = {}
 var _pending_action: String = ""     # what the current pipeline call is for
@@ -105,9 +115,14 @@ func _ready() -> void:
 	builder.assemble_requested.connect(_on_builder_assemble)
 	builder.corpus_requested.connect(_pick_corpus)
 	ui.add_child(builder)
+	settings = SettingsPanelScript.new()
+	settings.tuning_changed.connect(_on_tuning_changed)
+	ui.add_child(settings)
 	_build_busy_panel()  # busy overlay stays on top of the builder
 	_enter_title()
 	_parse_autopilot_args()
+	if not autopilot:
+		_load_active_tuning()  # autopilot always smokes the shipped defaults
 	if autopilot:
 		_start_setup()
 		_auto_stage = 1
@@ -182,12 +197,27 @@ func _autopilot_next(ok: bool, error: String) -> void:
 				"launches": [_launch_dict("P1")],
 				"t_max": 10.0,
 			})
-		2:  # preview done -> show line briefly, then match
-			_auto_stage = 3
+		2:  # preview done -> show line, smoke the tuning panel, then match
+			_auto_stage = 20
 			builder.visible = false
 			var traj: Variant = pipeline.read_json("preview_P1.json")
 			if traj != null:
 				preview_line.show_trajectory(traj, PLAYER_COLORS["P1"], Callable(Arena, "bowl_height"))
+			pipeline.request({"mode": "tuning_spec"})
+		20:  # tuning catalog read -> build the panel, tag the match request
+			var spec_: Variant = pipeline.read_json("tuning_spec.json")
+			if spec_ == null:
+				printerr("AUTOPILOT FAIL: tuning_spec.json unusable")
+				get_tree().quit(1)
+				return
+			settings.setup(spec_, _tuning_dir())
+			settings.open_panel({})
+			settings.visible = false
+			print("AUTOPILOT TUNING: panel ok (%d params)" % [spec_.get("params", []).size()])
+			# ride-along smoke at the DEFAULT value: exercises the tuning
+			# path on the match request without changing the match outcome
+			tuning = {"E_RESTITUTION": 0.55}
+			_auto_stage = 3
 			_request_match()
 		3:  # match done -> battle (handled by normal flow); quit later
 			_auto_stage = 4
@@ -237,6 +267,16 @@ func _build_title() -> void:
 		vs_cpu = true
 		_start_setup())
 	box.add_child(cpu_btn)
+	box.add_child(_spacer(8))
+	var tune_btn := Button.new()
+	tune_btn.text = "  Physics Tuning…  "
+	tune_btn.pressed.connect(_open_tuning)
+	box.add_child(tune_btn)
+	var tune_note := Label.new()
+	tune_note.text = "expose the sim's dials — save & share configs"
+	tune_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tune_note.modulate = Color(1, 1, 1, 0.4)
+	box.add_child(tune_note)
 	title_panel.add_child(box)
 	ui.add_child(title_panel)
 
@@ -277,6 +317,11 @@ func _build_setup_panel() -> void:
 	build_btn.text = "Build a combo…"
 	build_btn.pressed.connect(_open_builder)
 	load_row.add_child(build_btn)
+	var tune_btn := Button.new()
+	tune_btn.text = "Tuning…"
+	tune_btn.tooltip_text = "physics settings — applies to previews and the match"
+	tune_btn.pressed.connect(_open_tuning)
+	load_row.add_child(tune_btn)
 	box.add_child(load_row)
 	var path_label := Label.new()
 	path_label.text = "(no design loaded)"
@@ -521,12 +566,17 @@ func _on_folder_chosen(dir: String) -> void:
 	busy_panel.visible = true
 	pipeline.request({"mode": "setup", "tops": {setup_player: dir}})
 
+## Launch spots sit at a fixed fraction of the bowl radius so a tuned-up or
+## tuned-down stadium keeps launches proportionally placed.
+func _spawn_r() -> float:
+	return SPAWN_R / 160.0 * Arena.R_BOWL
+
 func _launch_dict(player: String) -> Dictionary:
 	var s: Dictionary = setup[player]
 	var ang: float = deg_to_rad(s["angle_deg"])
 	return {
 		"player": player, "t": 0.0,
-		"x": SPAWN_R * cos(ang), "y": SPAWN_R * sin(ang),
+		"x": _spawn_r() * cos(ang), "y": _spawn_r() * sin(ang),
 		"aim_deg": s["aim_deg"], "power_mm_s": s["power"],
 		"spin_rpm": s["spin_rpm"], "spin_dir": s["spin_dir"],
 	}
@@ -535,12 +585,12 @@ func _launch_dict(player: String) -> Dictionary:
 func _request_preview_silent() -> void:
 	_pending_action = "preview_" + setup_player
 	_setup_widgets["live"].text = "simulating…"
-	pipeline.request({
+	pipeline.request(_with_tuning({
 		"mode": "preview",
 		"tops": {setup_player: pipeline.artifact_path("props_%s.json" % setup_player)},
 		"launches": [_launch_dict(setup_player)],
 		"t_max": 25.0,
-	})
+	}))
 
 func _lock_in() -> void:
 	preview_line.clear()
@@ -558,7 +608,7 @@ func _request_match() -> void:
 	_pending_action = "match"
 	busy_label.text = "battle underway — Collider is simulating…"
 	_show_only(busy_panel)
-	pipeline.request({
+	pipeline.request(_with_tuning({
 		"mode": "match",
 		"tops": {
 			"P1": pipeline.artifact_path("props_P1.json"),
@@ -566,7 +616,53 @@ func _request_match() -> void:
 		},
 		"launches": [_launch_dict("P1"), _launch_dict("P2")],
 		"t_max": 600.0,
-	})
+	}))
+
+# ======================================================================
+# Physics tuning (SettingsPanel <-> pipeline tuning overlay)
+# ======================================================================
+func _tuning_dir() -> String:
+	return pipeline.repo_root().path_join("tuning")
+
+func _with_tuning(req: Dictionary) -> Dictionary:
+	if not tuning.is_empty():
+		req["tuning"] = tuning
+	return req
+
+func _open_tuning() -> void:
+	if settings.has_spec():
+		settings.open_panel(tuning)
+		return
+	if pipeline.is_busy():
+		return
+	_pending_action = "tuning_spec"
+	busy_label.text = "reading the tuning catalog…"
+	busy_panel.visible = true
+	pipeline.request({"mode": "tuning_spec"})
+
+func _on_tuning_changed(snap: Dictionary) -> void:
+	tuning = snap
+	# stadium dials re-shape the rendered dish (same surface the sim runs on);
+	# only rebuild the mesh when those actually moved
+	var geom := {}
+	for k in ["R_BOWL_MM", "R_OUT_MM", "BOWL_WALL_SLOPE", "BOWL_PROFILE_EXP"]:
+		if snap.has(k):
+			geom[k] = snap[k]
+	if geom != _geom_applied:
+		_geom_applied = geom
+		Arena.apply_geometry(snap)
+		arena.rebuild_geometry()
+	_mark_preview_dirty()  # the live line re-simulates under the new physics
+
+func _load_active_tuning() -> void:
+	var path := _tuning_dir().path_join("_active.json")
+	if not FileAccess.file_exists(path):
+		return
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if parsed is Dictionary and parsed.get("tuning") is Dictionary:
+		var t: Dictionary = parsed["tuning"]
+		if not t.is_empty():
+			_on_tuning_changed(t)
 
 # ======================================================================
 # Visual combo builder + corpus catalog
@@ -657,13 +753,13 @@ func _update_ghosts(delta: float) -> void:
 			continue
 		var s: Dictionary = setup[p]
 		var ang: float = deg_to_rad(s["angle_deg"])
-		body.pose(SPAWN_R * cos(ang), SPAWN_R * sin(ang), 0.0,
+		body.pose(_spawn_r() * cos(ang), _spawn_r() * sin(ang), 0.0,
 				_ghost_rot * s["spin_dir"], 0.0, 0.0, true, delta,
 				Callable(Arena, "bowl_height"))
 
 func _on_pipeline_finished(ok: bool, error: String) -> void:
 	busy_panel.visible = false
-	if autopilot and _auto_stage in [1, 2, 10, 11]:
+	if autopilot and _auto_stage in [1, 2, 10, 11, 20]:
 		_autopilot_next(ok, error)
 		return
 	if autopilot and _auto_stage == 3 and ok:
@@ -702,6 +798,13 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 			_begin_cpu_pick()  # corpus pick was in service of the CPU flow
 		else:
 			_open_builder()
+	elif action == "tuning_spec":
+		var spec_: Variant = pipeline.read_json("tuning_spec.json")
+		if spec_ == null:
+			_alert("tuning_spec.json missing")
+			return
+		settings.setup(spec_, _tuning_dir())
+		settings.open_panel(tuning)
 	elif action == "cpu_pick":
 		var spec: Variant = pipeline.read_json("cpu_P2.json")
 		if spec == null or not _apply_cpu_spec(spec):
@@ -709,12 +812,12 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 			return
 		# simulate the CPU's locked-in solo path so the human can aim at it
 		_pending_action = "cpu_preview"
-		pipeline.request({
+		pipeline.request(_with_tuning({
 			"mode": "preview",
 			"tops": {"P2": pipeline.artifact_path("props_P2.json")},
 			"launches": [_launch_dict("P2")],
 			"t_max": 25.0,
-		})
+		}))
 	elif action == "cpu_preview":
 		var traj: Variant = pipeline.read_json("preview_P2.json")
 		if traj != null:

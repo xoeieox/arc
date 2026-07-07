@@ -254,6 +254,9 @@ def main():
                         help="explicit design path per player, e.g. P1=/path/to/combo")
     parser.add_argument("--spec", default=None, help="match spec JSON (launch log)")
     parser.add_argument("--params", default=os.path.join(SIM_DIR, "params.py"))
+    parser.add_argument("--tuning", default=None,
+                        help="tuning config JSON overriding params constants "
+                             "(catalog: python sim/tuning.py --spec)")
     parser.add_argument("--out", default="match.json")
     args = parser.parse_args()
 
@@ -270,8 +273,17 @@ def main():
         with open(args.spec) as f:
             spec_ = json.load(f)
 
+    params = load_params(args.params)
+    if args.tuning:
+        tuning_spec = importlib.util.spec_from_file_location(
+            "tuning", os.path.join(SIM_DIR, "tuning.py"))
+        tuning = importlib.util.module_from_spec(tuning_spec)
+        tuning_spec.loader.exec_module(tuning)
+        applied = tuning.apply_tuning(params, tuning.load_tuning_file(args.tuning))
+        print(f"tuning: {len(applied)} overrides from {args.tuning}")
+
     try:
-        match = run_match(top_paths, spec_, load_params(args.params), out_path=args.out)
+        match = run_match(top_paths, spec_, params, out_path=args.out)
     except LoadError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)

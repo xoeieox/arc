@@ -1,0 +1,278 @@
+"""sim/tuning.py — the physics tuning surface (settings-panel backend).
+
+Every battle-relevant constant in sim/params.py that is safe to hand-tune is
+listed in PARAM_SPECS with a group, an advisory slider range, and a plain-
+language description. A tuning config is a flat JSON dict {PARAM_NAME: value}
+applied on top of the loaded params module — params.py itself is never edited,
+so the gate-fit defaults stay authoritative and a config is a shareable,
+reproducible file (send the JSON, get the same physics).
+
+Deliberately NOT exposed: solver/stability knobs (DT, DT_SUB, contact-gate
+substep constants, BETA_DEPEN, LAMBDA_REG_MM_S), gravity, and the frozen
+Unit-1 orbit model (K_PREC*, K_DRAG, K_ORBIT_DAMP — simulate.py's gate is
+fit to those and the game runs on battle.py). Ranges are advisory UI bounds,
+not clamps — apply_tuning validates names and finiteness, not taste.
+
+Usage:
+    python sim/tuning.py --spec [out.json]     # dump the full param catalog
+    python sim/tuning.py --check config.json   # validate a config headless
+Pipeline: any preview/match request may carry {"tuning": {...}} or
+{"tuning_file": path}. Headless: battle.py/match.py take --tuning <json>.
+"""
+import os
+import sys
+import json
+import math
+import argparse
+import importlib.util
+
+SIM_DIR = os.path.dirname(os.path.abspath(__file__))
+
+SPEC_FORMAT = "arc-tuning-v1"
+
+# group order is presentation order in the settings panel
+GROUPS = ["Collision & Recoil", "Tip Drive & Movement", "Wall Strike",
+          "Stadium", "Spin & Stamina"]
+
+def _p(name, group, lo, hi, desc, step=None):
+    return {"name": name, "group": group, "min": float(lo), "max": float(hi),
+            "step": step, "desc": desc}
+
+PARAM_SPECS = [
+    # ---- Collision & Recoil (knockback when two tops meet) ----
+    _p("E_RESTITUTION", "Collision & Recoil", 0.0, 1.0,
+       "Normal restitution of top-vs-top contact. Higher = bouncier, harder "
+       "knockback from every hit."),
+    _p("K_LOBE_REST", "Collision & Recoil", 0.0, 10.0,
+       "Extra restitution from contour slope at the contact point — makes "
+       "lobed/toothed blades hit springier than smooth circles."),
+    _p("K_LOBE_SPIN", "Collision & Recoil", 0.0, 0.05,
+       "Gear-tooth strike gain: how much spin speed at a lobed rim adds to "
+       "the collision impulse. The main 'attackers hit HARD' dial."),
+    _p("K_LOBE_SPIN_DRAIN", "Collision & Recoil", 0.0, 2.0,
+       "Spin the faster top pays for landing a gear-tooth strike (stamina "
+       "cost of hitting hard)."),
+    _p("LOBE_SPIN_DRAIN_CAP", "Collision & Recoil", 0.0, 0.3,
+       "Max fraction of spin the striker can pay per contact event."),
+    _p("MU_CONTACT", "Collision & Recoil", 0.0, 1.0,
+       "Tangential friction between blades in contact — feeds grinding and "
+       "spin interaction during a hit."),
+    _p("K_STEAL_LEVER_MM", "Collision & Recoil", 0.0, 2.0,
+       "Gear-mesh spin-steal lever arm (mm): angular momentum handed from "
+       "the faster to the slower top per unit of normal impulse."),
+    _p("K_STEAL_EFF", "Collision & Recoil", 0.0, 1.0,
+       "Receiver efficiency of stolen spin (1 = lossless transfer)."),
+    _p("K_IMP_DAMP", "Collision & Recoil", 0.0, 5.0,
+       "Floor-friction decay on knockback velocity (1/s). LOWER = recoil "
+       "carries farther before the dish recaptures the top."),
+
+    # ---- Tip Drive & Movement (how the bit converts spin into travel) ----
+    _p("K_TIP_DRIVE", "Tip Drive & Movement", 0.0, 1.0,
+       "Drive gain: how hard tip friction propels lateral travel. Higher = "
+       "flat-type tips charge around instead of parking."),
+    _p("K_TIP_DAMP", "Tip Drive & Movement", 0.0, 3.0,
+       "Rolling resistance on drive velocity (1/s). At 0 a driven top "
+       "glides without decelerating — raise for sluggish, grippy floors."),
+    _p("TIP_SAT_MM", "Tip Drive & Movement", 0.1, 10.0,
+       "Tip-radius half-saturation (mm): how quickly bigger contact patches "
+       "stop adding drive force."),
+    _p("TIP_DRIVE_BIAS_RAD", "Tip Drive & Movement", 0.0, 0.3,
+       "Small outward steering bias on the drive direction (rad)."),
+    _p("K_TIP_BITE", "Tip Drive & Movement", 0.0, 0.5,
+       "Radial climb/bite gain: converts spin into up-slope climb when the "
+       "top tracks the dish (wall-riding aggression)."),
+    _p("TIP_BITE_DEFAULT", "Tip Drive & Movement", 0.0, 1.0,
+       "Default bite coefficient for combos whose bit reports none "
+       "(0 = pure skate, ~1 = gear-tooth grip)."),
+    _p("MU_TIP_DEFAULT", "Tip Drive & Movement", 0.01, 0.8,
+       "Default tip-floor friction when the bit mesh is unmeasurable. "
+       "Feeds BOTH spin drain and drive force."),
+    _p("TIP_R_FLAT_DEFAULT_MM", "Tip Drive & Movement", 0.1, 8.0,
+       "Default contact-patch radius (mm) when the bit mesh is "
+       "unmeasurable. Bigger patch = more drive, more drain."),
+    _p("TIP_R_CURV_DEFAULT_MM", "Tip Drive & Movement", 1.0, 80.0,
+       "Default tip curvature radius (mm) when unmeasurable (large = "
+       "flat-ish, small = point)."),
+
+    # ---- Wall Strike (rim hits) ----
+    _p("WALL_RESTITUTION", "Wall Strike", 0.0, 1.0,
+       "Radial restitution of a rim strike. Higher = harder bounce back "
+       "off the wall."),
+    _p("WALL_STRIKE_MIN_MM_S", "Wall Strike", 0.0, 200.0,
+       "Minimum outward speed (mm/s) for wall contact to count as a strike "
+       "instead of a rolling rest."),
+    _p("WALL_CLIMB_MM_S", "Wall Strike", 50.0, 1500.0,
+       "Above this outward speed the top climbs the rim instead of "
+       "reflecting — the ring-out gate."),
+    _p("WALL_SPIN_SCRUB", "Wall Strike", 0.0, 1.0,
+       "Spin scrubbed by the blade catching the wall, per unit of wall "
+       "impulse."),
+    _p("WALL_SCRUB_CAP", "Wall Strike", 0.0, 0.3,
+       "Max fraction of spin one wall strike can scrub."),
+    _p("K_WALL", "Wall Strike", 0.0, 300.0,
+       "Restoring spring in the wall zone (mm/s^2 per mm past the rim) for "
+       "slow, non-strike contact."),
+
+    # ---- Stadium (the dish itself; the arena render follows these) ----
+    _p("R_BOWL_MM", "Stadium", 60.0, 300.0,
+       "Bowl radius (mm) — where the dish meets the wall zone."),
+    _p("R_OUT_MM", "Stadium", 70.0, 350.0,
+       "Arena boundary radius (mm): center crossing = ring-out. Must stay "
+       "larger than the bowl radius."),
+    _p("BOWL_WALL_SLOPE", "Stadium", 0.05, 1.5,
+       "Dish slope at the rim (dz/dr). Higher = steeper walls, stronger "
+       "centering pull."),
+    _p("BOWL_PROFILE_EXP", "Stadium", 1.0, 6.0,
+       "Dish profile exponent: low = evenly curved, high = flat pocket "
+       "with slope concentrated at the wall."),
+    _p("WALL_LEDGE_SLOPE", "Stadium", 0.0, 0.5,
+       "Slope of the strip past the rim (0 = flat catch strip)."),
+    _p("K_GRV_DAMP", "Stadium", 0.0, 0.5,
+       "Rolling resistance on dish-driven motion (1/s). Lower = orbits and "
+       "radial surges persist longer."),
+    _p("K_SURF_TILT", "Stadium", 0.0, 1.0,
+       "How much of the local surface tilt shows up as body lean "
+       "(1 = fully tracks the dish, 0 = gyro holds it upright)."),
+
+    # ---- Spin & Stamina (decay, wobble, death) ----
+    _p("K_DRAG_RESID", "Spin & Stamina", 0.0, 3.0e-4,
+       "Residual quadratic air/spin drag. Most decay comes from tip "
+       "Coulomb torque; this is the always-on remainder.", step=1e-6),
+    _p("K_TIP_TORQUE", "Spin & Stamina", 0.0, 2.0,
+       "Tip friction torque gain — how fast floor contact drains spin. "
+       "The master stamina dial."),
+    _p("SPIN_TOPPLE_RPM", "Spin & Stamina", 10.0, 800.0,
+       "Spin floor (RPM): below this the top sleeps out."),
+    _p("LEAN_TOPPLE_RAD", "Spin & Stamina", 0.2, 1.4,
+       "Lean angle (rad) that counts as a topple."),
+    _p("K_WOBBLE", "Spin & Stamina", 0.0, 2.5,
+       "Wobble amplitude growth as spin decays (rad) — the dying stagger."),
+    _p("WOBBLE_FREQ_BASE_HZ", "Spin & Stamina", 0.0, 2.0,
+       "Wobble frequency floor near topple (Hz)."),
+    _p("K_WOBBLE_FREQ_SPIN", "Spin & Stamina", 0.0, 0.02,
+       "Wobble frequency added per rad/s of spin (Hz)."),
+    _p("LEAN_0_RAD", "Spin & Stamina", 0.0, 0.3,
+       "Baseline lean at launch (rad) — sets the tip contact offset that "
+       "feeds both drive and drain."),
+]
+
+TUNABLE = {s["name"] for s in PARAM_SPECS}
+
+# Constants that must NEVER appear in PARAM_SPECS: solver stability, the
+# frozen Unit-1 model, and physical constants. score_tuning.py enforces this.
+BLOCKLIST = {
+    "DT", "DT_SUB", "T_MAX", "N_SUB_CONTACT_MAX", "CONTACT_ROT_MAX_DEG",
+    "CONTACT_GATE_MARGIN_MM", "BETA_DEPEN", "LAMBDA_REG_MM_S", "G_MM_S2",
+    "K_DRAG", "K_PREC", "K_PREC_ANG", "K_ORBIT_DAMP", "SPIN_0_RPM",
+    "X0_MM", "WOBBLE_FREQ_HZ",
+}
+
+
+def load_params(params_path=None):
+    path = params_path or os.path.join(SIM_DIR, "params.py")
+    spec = importlib.util.spec_from_file_location("params", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def spec_payload(params_mod=None):
+    """The full catalog with live defaults — what the settings panel renders."""
+    params_mod = params_mod or load_params()
+    out = []
+    for s in PARAM_SPECS:
+        row = dict(s)
+        row["default"] = float(getattr(params_mod, s["name"]))
+        if row["step"] is None:
+            row["step"] = (row["max"] - row["min"]) / 200.0
+        out.append(row)
+    return {"format": SPEC_FORMAT, "groups": GROUPS, "params": out}
+
+
+def write_spec(path, params_mod=None):
+    with open(path, "w") as f:
+        json.dump(spec_payload(params_mod), f, indent=2)
+    return path
+
+
+def validate_tuning(overrides, params_mod=None):
+    """Loud validation: unknown names, non-numeric/non-finite values, and
+    geometry contradictions all raise ValueError. Returns {name: float}."""
+    if not isinstance(overrides, dict):
+        raise ValueError(f"tuning must be a dict of PARAM: value, got "
+                         f"{type(overrides).__name__}")
+    clean = {}
+    for name, val in overrides.items():
+        if name not in TUNABLE:
+            raise ValueError(f"unknown tuning parameter {name!r} — run "
+                             f"'python sim/tuning.py --spec' for the catalog")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            raise ValueError(f"tuning {name} = {val!r} is not a number")
+        if not math.isfinite(fval):
+            raise ValueError(f"tuning {name} = {val!r} is not finite")
+        clean[name] = fval
+
+    params_mod = params_mod or load_params()
+    r_bowl = clean.get("R_BOWL_MM", float(getattr(params_mod, "R_BOWL_MM")))
+    r_out = clean.get("R_OUT_MM", float(getattr(params_mod, "R_OUT_MM")))
+    if r_out <= r_bowl:
+        raise ValueError(f"R_OUT_MM ({r_out}) must exceed R_BOWL_MM ({r_bowl}) "
+                         f"— the ring-out boundary sits outside the bowl")
+    return clean
+
+
+def apply_tuning(params_mod, overrides):
+    """Validate and set overrides on a loaded params module. Returns the
+    applied dict (empty dict = untouched defaults)."""
+    if not overrides:
+        return {}
+    clean = validate_tuning(overrides, params_mod)
+    for name, val in clean.items():
+        setattr(params_mod, name, val)
+    return clean
+
+
+def load_tuning_file(path):
+    """Read a config file: either a bare {PARAM: value} dict or the panel's
+    {"format": ..., "tuning": {...}} envelope."""
+    with open(path) as f:
+        data = json.load(f)
+    if isinstance(data, dict) and "tuning" in data:
+        data = data["tuning"]
+    return data
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Arc physics tuning catalog")
+    ap.add_argument("--spec", nargs="?", const="-", default=None,
+                    metavar="OUT_JSON", help="dump the param catalog")
+    ap.add_argument("--check", default=None, metavar="CONFIG_JSON",
+                    help="validate a tuning config file")
+    args = ap.parse_args()
+
+    if args.spec is not None:
+        payload = spec_payload()
+        if args.spec == "-":
+            json.dump(payload, sys.stdout, indent=2)
+            print()
+        else:
+            write_spec(args.spec)
+            print(f"tuning: wrote {args.spec} ({len(payload['params'])} params)")
+        return
+    if args.check:
+        overrides = load_tuning_file(args.check)
+        clean = validate_tuning(overrides)
+        defaults = {s["name"]: s["default"] for s in spec_payload()["params"]}
+        changed = {k: v for k, v in clean.items() if v != defaults[k]}
+        print(f"OK: {args.check} — {len(clean)} params, "
+              f"{len(changed)} differ from current defaults")
+        for k in sorted(changed):
+            print(f"  {k}: {defaults[k]:g} -> {changed[k]:g}")
+        return
+    ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

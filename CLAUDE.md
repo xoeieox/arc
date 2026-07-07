@@ -194,9 +194,24 @@ first (`numpy`, `trimesh`, `matplotlib`).
    3k/8k/14k/20k all resolve by topple with rpm buying mobility (path 19m->49m, mean
    orbit radius 84->128mm) and fewer-but-bigger hits (94->17 collisions); match sim
    cost at the extremes runs 1.1-2.6x realtime, so the busy panel can sit ~30-60s on
-   a 20k-rpm match — cosmetic follow-up if it ever matters. Keep pushing per
-   `docs/playable-state-scope.md`; anything on that doc's out-of-scope list needs a
-   human check-in first.
+   a 20k-rpm match — cosmetic follow-up if it ever matters. Physics tuning surface
+   LANDED 2026-07-06 (5/5 PASS, `sim/score_tuning.py`), per direct owner request —
+   hand the dials to the community (SwitchPro et al.) instead of another agent-side
+   retune: `sim/tuning.py` catalogs all 39 hand-tunable battle constants (5 groups;
+   solver/stability knobs deliberately blocklisted) with ranges + descriptions; a
+   config is a per-run JSON overlay — params.py never changes, defaults stay
+   gate-authoritative, empty/default configs replay bit-identical (gate crit 2).
+   Godot: SettingsPanel.gd (title "Physics Tuning…" / setup "Tuning…") with
+   save/load/share configs in gitignored `tuning/` (+`_active.json` autosave-restore;
+   autopilot ignores it), live preview re-sim on every tweak, Arena re-syncs its dish
+   render to stadium dials (`Arena.apply_geometry`), spawn spots scale with bowl
+   radius. Pipeline: `"tuning"`/`"tuning_file"` on any request + `tuning_spec` mode;
+   headless `battle.py`/`match.py --tuning`. Gate encodes the two motivating
+   complaints directionally (recoil dials must land a >=1.10x harder first hit;
+   drive dials must beat default travel by >=1.10x incl. late-life). Docs:
+   `docs/tuning-acceptance-criteria.md`, `docs/tuning-guide.md` (the tuner handoff).
+   Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
+   out-of-scope list needs a human check-in first.
 
 ---
 
@@ -261,6 +276,8 @@ sim/
   score_builder.py     # builder+CPU gate (5 criteria + detector self-tests;
                        #  hermetic — runs on a generated synthetic corpus)
   telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy)
+  tuning.py        # physics tuning surface: 39-param catalog + JSON config overlay
+  score_tuning.py  # tuning gate (5 criteria + determinism/poisoned-catalog self-tests)
   params.py        # tunable constants (Unit 1 orbit + collision + stadium groups)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
@@ -269,11 +286,13 @@ godot/
   scripts/Main.gd            # title -> setup (hot-seat or CPU) -> battle -> result;
                              #  live debounced trajectory preview + launch-spot ghost
   scripts/BuilderPanel.gd    # visual combo builder overlay (click-a-layer thumbnail grid)
+  scripts/SettingsPanel.gd   # physics tuning overlay (grouped sliders, save/share configs)
   scripts/PipelineClient.gd  # spawns sim/arc_pipeline.py, polls status.json
   scripts/TopBody.gd         # runtime GLB load (real geometry), trajectory posing
   scripts/Playback.gd        # interpolated playback, slow-mo, scrub
   scripts/CameraRig.gd       # free orbit camera, follow modes, jump-to-collision
-  scripts/Arena.gd           # bowl, R_out ring, time-windowed collision markers
+  scripts/Arena.gd           # bowl, R_out ring, collision markers; geometry re-syncs
+                             #  to active stadium tuning (apply_geometry)
   scripts/TrajectoryLine.gd  # own-preview line (opponent's never drawn — except the
                              #  CPU's locked-in path, revealed by design in CPU mode)
 props.json         # Reference A (PagodaCalm) derived fixture
@@ -286,7 +305,9 @@ README.md
 `Community Designs/` and `Calibration Data/` (repo root, gitignored) are local dev/test
 corpora — not part of the shipped layout. See the "zero bundled top designs" invariant
 above. `runtime/` (also gitignored) holds per-session pipeline artifacts (props/stats/GLB/
-match JSON, built combos) derived from locally-loaded designs.
+match JSON, built combos) derived from locally-loaded designs. `tuning/` (also gitignored)
+holds the settings panel's saved physics configs + `_active.json` autosave — personal
+numbers shared by sending the JSON file, not through the repo.
 
 Godot smoke test (headless, exercises setup -> preview -> match -> battle -> result):
 `godot --headless --path godot -- --autopilot P1=<combo folder> P2=<combo folder>`

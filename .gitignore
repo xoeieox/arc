@@ -21,3 +21,7 @@ Beyblade X STL/
 # Runtime artifacts derived from locally-loaded designs (props/stats/GLB/match
 # outputs for the Godot shell) — never bundled or shipped
 runtime/
+
+# Local physics-tuning configs (settings panel saves; personal/experimental
+# numbers, shared by sending the JSON file directly — not through the repo)
+tuning/

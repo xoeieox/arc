@@ -4,20 +4,40 @@
 extends Node3D
 class_name Arena
 
-const R_BOWL := 160.0
-const R_OUT := 180.0
+# Defaults mirror sim/params.py stadium geometry; a physics-tuning config
+# that moves the stadium dials re-syncs these via apply_geometry() so the
+# rendered dish stays the exact surface the sim runs on.
+static var R_BOWL := 160.0
+static var R_OUT := 180.0
+static var WALL_SLOPE := 0.5
+static var PROFILE_EXP := 2.5
 
 var _markers: Node3D
+var _bowl_mi: MeshInstance3D
+var _ring_mi: MeshInstance3D
 
 static func bowl_height(r: float) -> float:
-	# Keep in sync with sim/params.py stadium geometry — the physics runs on
-	# this exact surface: z'(r) = BOWL_WALL_SLOPE*(r/R_BOWL)^BOWL_PROFILE_EXP,
-	# so z(r) = SLOPE*R_BOWL/(EXP+1) * (r/R_BOWL)^(EXP+1) inside R_BOWL
-	# (flat center pocket, shallow ~27-deg outer wall, rim depth 22.9mm) plus
-	# a flat catch strip outside — no sloped ledge (WALL_LEDGE_SLOPE=0).
+	# The same surface the physics runs on:
+	# z'(r) = WALL_SLOPE*(r/R_BOWL)^PROFILE_EXP inside R_BOWL, so
+	# z(r) = SLOPE*R_BOWL/(EXP+1) * (r/R_BOWL)^(EXP+1), flat catch strip
+	# outside (no sloped ledge).
 	var rc: float = min(r, R_BOWL) / R_BOWL
-	var h: float = 22.857 * pow(rc, 3.5)  # 0.5*160/(2.5+1) = 22.857
-	return h
+	return WALL_SLOPE * R_BOWL / (PROFILE_EXP + 1.0) * pow(rc, PROFILE_EXP + 1.0)
+
+## Sync the rendered stadium to an active tuning snapshot ({} = defaults).
+static func apply_geometry(tuning: Dictionary) -> void:
+	R_BOWL = float(tuning.get("R_BOWL_MM", 160.0))
+	R_OUT = float(tuning.get("R_OUT_MM", 180.0))
+	WALL_SLOPE = float(tuning.get("BOWL_WALL_SLOPE", 0.5))
+	PROFILE_EXP = float(tuning.get("BOWL_PROFILE_EXP", 2.5))
+
+func rebuild_geometry() -> void:
+	if _bowl_mi != null:
+		_bowl_mi.queue_free()
+	if _ring_mi != null:
+		_ring_mi.queue_free()
+	_build_bowl()
+	_build_out_ring()
 
 func _ready() -> void:
 	_build_bowl()
@@ -72,6 +92,7 @@ func _build_bowl() -> void:
 	mat.roughness = 0.85
 	mi.set_surface_override_material(0, mat)
 	add_child(mi)
+	_bowl_mi = mi
 
 func _build_out_ring() -> void:
 	var im := ImmediateMesh.new()
@@ -87,6 +108,7 @@ func _build_out_ring() -> void:
 	mat.albedo_color = Color(0.9, 0.25, 0.25)
 	mi.material_override = mat
 	add_child(mi)
+	_ring_mi = mi
 
 var _marker_events: Array = []
 
