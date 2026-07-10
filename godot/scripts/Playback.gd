@@ -38,6 +38,10 @@ func body_ids() -> Array:
 	ids.sort()
 	return ids
 
+## Full per-body step list (for drawing a body's whole trajectory trail).
+func body_steps(bid: String) -> Array:
+	return _by_body.get(bid, {}).get("steps", [])
+
 func advance(delta: float) -> void:
 	if not loaded or paused:
 		return

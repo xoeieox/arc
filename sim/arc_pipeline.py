@@ -35,6 +35,11 @@ Modes:
              artifacts; incompatible pairings fail loudly (ok: false)
   cpu_pick-> {"player", "seed"} seeded deterministic CPU combo + launch
              (builder.cpu_build) -> cpu_<P>.json + that player's setup artifacts
+  convert -> {"corpus": <folder>[, "scale", "y_up"]} batch-normalize a raw
+             category-pool drop (Blade/Ratchet/Bit dirs of .obj exports) into
+             ready-to-simulate STL under <corpus>/_normalized; returns the STL
+             root to hand straight to a catalog scan. Idempotent (skips already-
+             converted categories). No physics.
 
 arena_shape: "bowl" (default) is the circular sloped dish. "box" is a flat
 rectangular floor with vertical walls (BOX_HALF_X_MM/BOX_HALF_Y_MM/
@@ -152,6 +157,17 @@ def run(request, out_dir):
                                     rescan=bool(request.get("rescan", False)))
         return {"artifacts": [os.path.basename(builder.BUILDER_CATALOG_PATH)],
                 "counts": {k: len(cat[k]) for k in ("blades", "ratchets", "bits")}}
+
+    if mode == "convert":
+        combo_mod = _load("combo")
+        corpus = request.get("corpus")
+        if not corpus or not os.path.isdir(corpus):
+            raise ValueError("convert request needs 'corpus': a raw pool folder")
+        stl_root = combo_mod._ensure_stl_pool(
+            corpus, scale=float(request.get("scale", 100.0)),
+            y_up=bool(request.get("y_up", True)))
+        return {"artifacts": [], "stl_root": stl_root,
+                "converted": os.path.abspath(stl_root) != os.path.abspath(corpus)}
 
     if mode == "build":
         combo_mod = _load("combo")

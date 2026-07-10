@@ -10,9 +10,11 @@
 extends Control
 
 signal tuning_changed(overrides: Dictionary)  # full snapshot, or {} at defaults
+signal ui_scale_changed(factor: float)        # display preference, NOT physics
 signal closed
 
 var config_dir: String = ""
+var ui_scale: float = 1.0   # current manual UI-scale multiplier (seeded by Main)
 
 var _spec: Dictionary = {}
 var _defaults: Dictionary = {}   # name -> default
@@ -88,6 +90,30 @@ func setup(spec: Dictionary, dir: String) -> void:
 	sub.text = "Every value reaches the Python sim on the next preview/match.\nConfigs are plain JSON in tuning/ — send the file to share a setup."
 	sub.modulate = Color(1, 1, 1, 0.55)
 	root.add_child(sub)
+
+	# ---- UI scale (display preference — never enters the tuning snapshot) ----
+	var ui_bar := HBoxContainer.new()
+	var ui_lbl := Label.new()
+	ui_lbl.text = "UI scale"
+	ui_lbl.custom_minimum_size = Vector2(70, 0)
+	ui_bar.add_child(ui_lbl)
+	var ui_slider := HSlider.new()
+	ui_slider.min_value = 0.75
+	ui_slider.max_value = 1.5
+	ui_slider.step = 0.05
+	ui_slider.value = ui_scale
+	ui_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ui_bar.add_child(ui_slider)
+	var ui_val := Label.new()
+	ui_val.custom_minimum_size = Vector2(48, 0)
+	ui_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ui_val.text = "%.2fx" % ui_scale
+	ui_bar.add_child(ui_val)
+	ui_slider.value_changed.connect(func(v: float) -> void:
+		ui_scale = v
+		ui_val.text = "%.2fx" % v
+		emit_signal("ui_scale_changed", v))
+	root.add_child(ui_bar)
 
 	# ---- config bar ----
 	var bar := HBoxContainer.new()

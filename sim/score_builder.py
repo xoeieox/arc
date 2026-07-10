@@ -152,6 +152,25 @@ def self_tests():
     if _thumbs_ok([{"thumb": "/nonexistent/thumb.png"}]):
         print("SCORER ERROR: thumbnail detector passed a missing PNG", file=sys.stderr)
         sys.exit(2)
+    # align_pool_stack must engage on a mis-framed stack and no-op on a compact one
+    st = tempfile.mkdtemp(prefix="score_builder_st_")
+    try:
+        mis = os.path.join(st, "mis")
+        os.makedirs(mis)
+        _disk(20.0, 5.0, 1503.0, 1510.0).export(os.path.join(mis, "main.stl"))
+        _bit("flat").export(os.path.join(mis, "bit_flat.stl"))
+        if not combo.align_pool_stack(mis):
+            print("SCORER ERROR: pool-align detector missed a 1500mm frame gap", file=sys.stderr)
+            sys.exit(2)
+        compact = os.path.join(st, "compact")
+        os.makedirs(compact)
+        _disk(20.0, 5.0, 3.0, 10.0).export(os.path.join(compact, "main.stl"))
+        _bit("flat").export(os.path.join(compact, "bit_flat.stl"))
+        if combo.align_pool_stack(compact):
+            print("SCORER ERROR: pool-align detector fired on a shared-origin combo", file=sys.stderr)
+            sys.exit(2)
+    finally:
+        shutil.rmtree(st, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -267,6 +286,63 @@ def crit5_preview_budget(work):
     return {"pass": best < 1.0, "best_s": round(best, 3)}
 
 
+def _make_zsep_corpus(root, dz=1500.0):
+    """Isolated pool whose blade is exported dz mm off in Z from the ratchet/bit
+    — the print-frame mismatch a real category-pool drop has. Without
+    align_pool_stack the assembly fails validation; with it, the parts collapse
+    onto the shared floor and simulate. Kept separate from make_synthetic_corpus
+    so crit1's catalog counts stay untouched."""
+    b = os.path.join(root, "Blade", "ZBlade")
+    os.makedirs(b)
+    _disk(24.0, 5.0, 3.0 + dz, 11.0 + dz, lobes=6, lobe_amp=0.04).export(
+        os.path.join(b, "main.stl"))
+    os.makedirs(os.path.join(root, "Ratchet"))
+    _disk(12.0, 4.5, -4.0, 4.0, lobes=6, lobe_amp=0.08).export(
+        os.path.join(root, "Ratchet", "hexring.stl"))
+    os.makedirs(os.path.join(root, "Bit"))
+    _bit("flat").export(os.path.join(root, "Bit", "flat_glider.stl"))
+
+
+def _dir_zspread(combo_dir):
+    """Per-role min-Z spread of a built combo folder (mm)."""
+    import trimesh
+    zmins = {}
+    for f in os.listdir(combo_dir):
+        if not f.lower().endswith(".stl"):
+            continue
+        role = combo._role_of(f)
+        z = float(trimesh.load(os.path.join(combo_dir, f), force="mesh").vertices[:, 2].min())
+        zmins[role] = min(zmins.get(role, z), z)
+    return max(zmins.values()) - min(zmins.values()) if zmins else 0.0
+
+
+def crit6_pool_zstack(work):
+    """A mis-framed pool (blade 1500mm off in Z) must now assemble: build
+    succeeds, the on-disk parts collapse onto a shared floor (< POOL_ZSPREAD_MM),
+    and load_top returns finite, plausible, warning-free props."""
+    root = os.path.join(work, "zsep_corpus")
+    _make_zsep_corpus(root)
+    blade = os.path.join(root, "Blade", "ZBlade")
+    bit = os.path.join(root, "Bit", "flat_glider.stl")
+    ratchet = os.path.join(root, "Ratchet", "hexring.stl")
+    built = spread_ok = props_ok = no_warn = False
+    try:
+        d = combo.build_combo(blade, bit, "ZStack", os.path.join(work, "zcombos"),
+                              ratchet_src=ratchet, verbose=False)
+        built = True
+        spread_ok = _dir_zspread(d) <= combo.POOL_ZSPREAD_MM
+        p = match_mod.load_top(d)
+        finite = math.isfinite(p["total_mass_g"]) and math.isfinite(p["I_spin"])
+        plausible = p["total_mass_g"] > 0 and 0.0 < p["com_height_ratio"] < 1.0
+        props_ok = finite and plausible
+        no_warn = not p.get("warnings")
+    except Exception:
+        pass
+    return {"pass": built and spread_ok and props_ok and no_warn,
+            "built": built, "spread_ok": spread_ok, "props_ok": props_ok,
+            "no_warnings": no_warn}
+
+
 def score():
     self_tests()
     work = tempfile.mkdtemp(prefix="score_builder_")
@@ -280,10 +356,11 @@ def score():
         r3 = crit3_impossible_fails_loud(work, cat)
         r4 = crit4_cpu_pick(work, cat)
         r5 = crit5_preview_budget(work)
+        r6 = crit6_pool_zstack(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    results = [r1, r2, r3, r4, r5]
+    results = [r1, r2, r3, r4, r5, r6]
     n_pass = sum(1 for r in results if r["pass"])
     w = 64
     tag = lambda r: "[PASS]" if r["pass"] else "[FAIL]"
@@ -298,10 +375,12 @@ def score():
     print(f"{tag(r4)} 4. CPU deterministic + bounded   deterministic={r4['deterministic']} "
           f"distinct={r4['distinct']}/8 in_range={r4['in_range']} valid={r4['valid']}")
     print(f"{tag(r5)} 5. Live-preview budget           best={r5['best_s']}s (< 1.0s)")
+    print(f"{tag(r6)} 6. Pooled parts Z-stack assemble built={r6['built']} "
+          f"collapsed={r6['spread_ok']} props={r6['props_ok']} clean={r6['no_warnings']}")
     print("━" * w)
-    verdict = "PASS" if n_pass == 5 else f"{n_pass}/5 PASS"
+    verdict = "PASS" if n_pass == 6 else f"{n_pass}/6 PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 5
+    return n_pass == 6
 
 
 if __name__ == "__main__":

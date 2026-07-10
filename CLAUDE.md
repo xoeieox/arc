@@ -42,6 +42,13 @@ run Python sim -> Godot visualizes it -> does it look alive?
 **Combo manifest = folder of STL parts + material inferred from filenames.**
 `metal`/`steel`/`iron` etc. in the filename -> steel (7.85 g/mm³), else plastic (1.20 g/mm³).
 Parts share a CAD coordinate origin - NO per-part alignment logic. Validated on two real designs.
+One documented carve-out (2026-07-09): a *raw category-pool* drop (separate Blade/Ratchet/Bit
+folders, each exported in its own print frame — e.g. a blade sitting ~1780mm off in Z from the
+bit/ratchet) does NOT share an origin, so `combo.align_pool_stack` drops each role GROUP onto the
+shared floor (tip near z=0, XY-centered) at build time — gated on the per-role min-Z spread
+(`POOL_ZSPREAD_MM`), a strict no-op for already-shared-origin parts, and never registering parts
+*within* a group. It bakes shared-origin STL to disk, so `simulate`/`battle`/`analyze` still only
+ever see shared-origin parts (the invariant holds downstream). Gated by `score_builder.py` crit 6.
 
 **No direct Anthropic API.** All LLM calls go through `call_claude_cli()` / ClaudeQueue if
 ever needed. No `ANTHROPIC_API_KEY` in scripts.
@@ -279,6 +286,45 @@ first (`numpy`, `trimesh`, `matplotlib`).
    `card_<name>.png` + `.json`. Cards land in gitignored `runtime/cards/` —
    derived from locally-loaded designs, never bundled (zero-bundled-designs
    invariant). Gate: `docs/card-acceptance-criteria.md`.
+   Testing-QoL pass + pooled-combo fix LANDED 2026-07-09 (all 12 gates green;
+   Godot hot-seat/solo/CPU autopilot smoke all OK), per direct owner request:
+   (E) **combo building fixed** for raw category-pool drops (the local
+   `Beyblade X STL/` `.obj` corpus) — the `.obj->.stl` conversion was never
+   broken; the pooled parts are each exported in their OWN print frame (a blade
+   sitting ~1780mm off in Z from the bit/ratchet), so mixing them failed the
+   shared-origin assembly check. `combo.align_pool_stack` (called in
+   `build_combo` before validation) drops each role GROUP onto the shared floor
+   (tip near z=0, XY-centered), gated on the per-role min-Z spread
+   (`POOL_ZSPREAD_MM=60`) so it is a strict no-op for shared-origin designs and
+   bakes shared-origin STL to disk (the invariant holds downstream — see the
+   carve-out note under "Architecture invariants"). This reuses the exact
+   "each part tip-near-0" convention `analyze.py`/`_assemble_render_offsets`
+   already handle, so no analyze/precompute change was needed; the earlier
+   plan's non-watertight mass fallback was dropped after measuring 0
+   degenerate-volume parts across the 221-part pool (would have been dead code
+   risking the byte-exact Tier-0 refs). New `arc_pipeline.py` `"convert"` mode
+   batch-normalizes a raw `.obj` pool via the existing `_ensure_stl_pool`. Gate:
+   `score_builder.py` crit 6 (`crit6_pool_zstack`, isolated Z-separated synthetic
+   corpus + anti-gaming self-test). (A) loaded design/combo + stadium shape now
+   **persist across runs within a session** (Main.gd: `_start_setup` keeps
+   `loaded` when the path is unchanged and `runtime/props_<P>.json`/stats/GLB
+   survive, re-stands the ghost, and stops force-resetting `solo_arena_shape`
+   except back to bowl for 1v1/CPU where box is unsupported). (B) **drag the top
+   anywhere in-bounds**: `_input` ray-picks the arena surface (`_ray_to_surface`,
+   bowl shallow-plane + box floor), stores a `pos_x/pos_y` launch override that
+   beats the rim-angle slider (cleared when the slider moves / on CPU pick /
+   re-pick), and suppresses camera orbit while dragging the active ghost. (C)
+   **comet trajectory highlight**: `TrajectoryLine.show_trajectory` gained a
+   `head_position` arg (whitened + alpha-fading window around the head) — anchored
+   at the launch spot while aiming, and a per-body battle trail follows the live
+   top during playback. (D) **UI auto-scales**: `project.godot` canvas_items
+   stretch + HiDPI, an auto window-fit on launch, and a manual UI-scale slider in
+   SettingsPanel (persisted in `user://ui.cfg`, kept OUT of the physics tuning
+   snapshot). Interactive B/C/D need a visual check (headless can't render them).
+   Pre-existing (NOT from this pass, noted for later): `SettingsPanel._fmt`'s
+   `"%.2e" % v` throws "unsupported format character" on Godot 4.7 for small
+   tuning values; non-watertight pool parts emit benign numpy matmul warnings
+   during analysis (output props verified NaN-free).
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 

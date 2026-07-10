@@ -54,6 +54,76 @@ sys.path.insert(0, SIM_DIR)
 
 CATALOG_PATH = os.path.join(REPO, "runtime", "part_catalog.json")
 
+# Pooled-corpus assembly (2026-07-09). Community-Designs parts share one CAD
+# frame (see module docstring), so a combo is a plain file union — no per-part
+# alignment. A raw category-pool drop (Beyblade X: separate Blade/Ratchet/Bit
+# folders) breaks that assumption: each category was exported in its OWN frame,
+# so a mix-and-match blade can sit ~1780mm off in Z from the bit/ratchet. That
+# is not a shared origin, and analyze.py's off-axis validation (correctly)
+# rejects it. align_pool_stack detects this by the per-role min-Z spread and,
+# only then, drops each role group onto the shared floor (tip near z=0,
+# XY-centered on the spin axis) — the exact "each part tip-near-0" convention
+# analyze.py already handles for Community combos and _assemble_render_offsets
+# already reseats for the GLB. It is a strict no-op for already-shared-origin
+# parts (spread <= threshold), so nothing existing regresses; it moves whole
+# role GROUPS by one offset so a multi-part blade's internal geometry is
+# preserved (never per-part registration). The engaged case is the ONE carve-out
+# to CLAUDE.md's "no per-part alignment" rule and, because it bakes shared-origin
+# STL to disk, the simulate/battle path still only ever sees shared-origin parts.
+POOL_ZSPREAD_MM = 60.0
+
+
+def _role_of(fname):
+    """Stacking role from filename, matching scan_folder/export_glb detection."""
+    low = fname.lower()
+    if "bit" in low:
+        return "bit"
+    if "ratchet" in low:
+        return "ratchet"
+    return "blade"
+
+
+def align_pool_stack(out_dir, verbose=False):
+    """Bring a freshly-copied combo folder's parts into the shared-origin
+    convention when they came from a mis-framed category pool (see
+    POOL_ZSPREAD_MM). Groups the .stl files in out_dir by role, and if the
+    per-role min-Z spread exceeds the threshold, translates each role group so
+    its lowest point sits at z=0 and it is XY-centered on the spin axis, then
+    rewrites the files in place. No-op (returns False) for shared-origin parts.
+
+    Returns True iff any file was rewritten."""
+    import trimesh
+    import numpy as np
+
+    files = sorted(f for f in os.listdir(out_dir) if f.lower().endswith(".stl"))
+    groups = {}  # role -> list of (fname, mesh)
+    for f in files:
+        m = trimesh.load(os.path.join(out_dir, f), force="mesh")
+        groups.setdefault(_role_of(f), []).append((f, m))
+    if not groups:
+        return False
+
+    stats = {}  # role -> (min_z, xy_mean[2])
+    for role, items in groups.items():
+        v = np.concatenate([m.vertices for _, m in items])
+        stats[role] = (float(v[:, 2].min()), v[:, :2].mean(axis=0))
+
+    zmins = [s[0] for s in stats.values()]
+    z_spread = max(zmins) - min(zmins)
+    if z_spread <= POOL_ZSPREAD_MM:
+        return False  # already shares a frame — do NOT touch the files
+
+    for role, items in groups.items():
+        zmin, xy = stats[role]
+        off = np.array([-xy[0], -xy[1], -zmin])  # one offset for the whole group
+        for f, m in items:
+            m.apply_translation(off)
+            m.export(os.path.join(out_dir, f))
+    if verbose:
+        print(f"pool-aligned: {z_spread:.0f}mm cross-frame gap collapsed onto the "
+              f"shared floor ({len(files)} parts, {len(groups)} layers)")
+    return True
+
 
 def _load(name):
     spec = importlib.util.spec_from_file_location(name, os.path.join(SIM_DIR, f"{name}.py"))
@@ -474,6 +544,12 @@ def build_combo(blade_src, bit_src, name, out_root, ratchet_src=None, verbose=Tr
         ratchet_note = "ratchet: ratchet_standard.stl (generated default)"
     else:
         ratchet_note = "ratchet: from blade set"
+
+    # when the parts came from a mis-framed category pool (each category exported
+    # in its own frame), collapse them onto the shared floor so the assembly is a
+    # genuine shared-origin combo before validation. No-op for parts that already
+    # share a frame (Community Designs), so nothing existing changes.
+    align_pool_stack(out_dir, verbose=verbose)
 
     # validate through the standard BYO loader — same rejection path a match uses
     try:

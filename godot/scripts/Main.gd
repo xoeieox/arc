@@ -27,6 +27,7 @@ var playback: Playback
 var bodies: Dictionary = {}          # body_id -> TopBody
 var preview_line: TrajectoryLine
 var cpu_line: TrajectoryLine         # CPU's locked-in path, shown on purpose
+var _trail_lines: Dictionary = {}    # body_id -> TrajectoryLine (battle comet trail)
 var match_data: Dictionary = {}
 
 # CPU mode (dumb scripted opponent; it locks in first, path shown)
@@ -51,12 +52,20 @@ var _preview_wait: float = 0.0
 var _deferred_match: bool = false    # lock-in pressed while a preview ran
 
 # per-player setup state (launch params live here until the match request)
+# pos_x/pos_y: an explicit drag-placed launch spot that overrides angle_deg when
+# set (NAN = unset, fall back to the angle-around-the-rim slider).
 var setup: Dictionary = {
 	"P1": {"path": "", "loaded": false, "angle_deg": 180.0, "aim_deg": 0.0,
-			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0},
+			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0,
+			"pos_x": NAN, "pos_y": NAN},
 	"P2": {"path": "", "loaded": false, "angle_deg": 0.0, "aim_deg": 180.0,
-			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0},
+			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0,
+			"pos_x": NAN, "pos_y": NAN},
 }
+
+# drag-to-place state
+var _dragging_top: bool = false
+const DRAG_PICK_PIXELS := 44.0
 
 # ---- UI nodes (built in code) ----
 var ui: CanvasLayer
@@ -81,6 +90,16 @@ var settings: Control  # SettingsPanel (physics tuning overlay)
 var tuning: Dictionary = {}
 var _geom_applied: Dictionary = {}   # last stadium geometry pushed to Arena
 var _setup_widgets: Dictionary = {}
+
+# UI scaling: a big window (auto-fit to the screen) makes the canvas_items
+# stretch scale the whole 2D UI up naturally, and a manual multiplier
+# (content_scale_factor, edited in the Settings panel) fine-tunes it. This is a
+# per-machine DISPLAY preference — persisted in user://ui.cfg, deliberately NOT
+# in tuning/ (which is physics only). The 3D view always renders at full window
+# resolution, so it stays crisp.
+const UI_SCALE_MIN := 0.75
+const UI_SCALE_MAX := 1.5
+var _ui_scale_user: float = 1.0
 var _hud_widgets: Dictionary = {}
 var _pending_action: String = ""     # what the current pipeline call is for
 var _dialog_purpose: String = "design"  # design folder vs builder corpus pick
@@ -128,6 +147,9 @@ func _ready() -> void:
 	ui.add_child(settings)
 	_build_busy_panel()  # busy overlay stays on top of the builder
 	_enter_title()
+	_load_ui_scale()
+	_init_window_scale()
+	settings.ui_scale_changed.connect(_on_ui_scale_changed)
 	_parse_autopilot_args()
 	if not autopilot:
 		_load_active_tuning()  # autopilot always smokes the shipped defaults
@@ -565,16 +587,31 @@ func _start_setup() -> void:
 	arena.clear_markers()
 	preview_line.clear()
 	cpu_line.clear()
+	_clear_trail_lines()
 	_clear_ghosts()
 	cpu_ready = false
 	_preview_dirty = false
 	_deferred_match = false
-	setup["P1"]["loaded"] = false
-	setup["P2"]["loaded"] = false
-	solo_arena_shape = "bowl"  # every fresh setup starts at the bowl default
-	Arena.set_shape("bowl")
+	# Keep a design "loaded" across runs until it is deliberately changed: its
+	# props/stats/GLB artifacts persist on disk, so if the path is unchanged and
+	# they survive, skip the forced re-analysis. Re-picking a folder or building
+	# a new combo still clears loaded + overwrites the artifacts (see
+	# _on_folder_chosen / the build handler), so deliberate changes re-analyze.
+	for p in ["P1", "P2"]:
+		setup[p]["loaded"] = setup[p]["path"] != "" and _artifacts_present(p)
+	# Persist the stadium shape too. Box is solo-only (arc_pipeline rejects it
+	# for match), so only carry it across solo re-entries; reset to bowl otherwise
+	# so a prior solo box choice never leaks into a 1v1/CPU render.
+	if not solo_mode:
+		solo_arena_shape = "bowl"
+	Arena.set_shape(solo_arena_shape)
 	arena.rebuild_geometry()
 	_refresh_setup_ui()
+	# re-stand the ghosts for any player still loaded (hidden-setup visibility is
+	# gated in _update_ghosts, so a persisted P2 stays hidden until it's P2's turn)
+	for p in ["P1", "P2"]:
+		if setup[p]["loaded"]:
+			_spawn_ghost(p)
 	_show_only(setup_panel)
 	cam_rig.jump_to(Vector3.ZERO, 300.0)
 	if vs_cpu and not autopilot:
@@ -607,7 +644,12 @@ func _on_setup_changed() -> void:
 	if state != State.SETUP:
 		return
 	var s: Dictionary = setup[setup_player]
-	s["angle_deg"] = _setup_widgets["angle"].value
+	var new_angle: float = _setup_widgets["angle"].value
+	if new_angle != s["angle_deg"]:
+		# moving the rim-angle slider takes control back from a drag placement
+		s["pos_x"] = NAN
+		s["pos_y"] = NAN
+	s["angle_deg"] = new_angle
 	s["aim_deg"] = _setup_widgets["aim"].value
 	s["power"] = _setup_widgets["power"].value
 	s["spin_rpm"] = _setup_widgets["rpm"].value
@@ -629,6 +671,8 @@ func _on_folder_chosen(dir: String) -> void:
 		return
 	setup[setup_player]["path"] = dir
 	setup[setup_player]["loaded"] = false
+	setup[setup_player]["pos_x"] = NAN  # a new design starts at the default rim spot
+	setup[setup_player]["pos_y"] = NAN
 	_pending_action = "setup_" + setup_player
 	busy_label.text = "analyzing geometry…"
 	busy_panel.visible = true
@@ -648,10 +692,16 @@ func _spawn_xy(ang: float) -> Vector2:
 	var r0 := _spawn_r()
 	return Vector2(r0 * cos(ang), r0 * sin(ang))
 
+## The launch spot: an explicit drag-placed override if set, else the angle slider.
+func _launch_pos(player: String) -> Vector2:
+	var s: Dictionary = setup[player]
+	if not is_nan(s["pos_x"]) and not is_nan(s["pos_y"]):
+		return Vector2(s["pos_x"], s["pos_y"])
+	return _spawn_xy(deg_to_rad(s["angle_deg"]))
+
 func _launch_dict(player: String) -> Dictionary:
 	var s: Dictionary = setup[player]
-	var ang: float = deg_to_rad(s["angle_deg"])
-	var pos := _spawn_xy(ang)
+	var pos := _launch_pos(player)
 	return {
 		"player": player, "t": 0.0,
 		"x": pos.x, "y": pos.y,
@@ -713,6 +763,44 @@ func _request_solo() -> void:
 		"t_max": 300.0,
 		"arena_shape": solo_arena_shape,
 	}))
+
+# ======================================================================
+# UI scaling (auto window-fit + manual content_scale_factor)
+# ======================================================================
+## Size the window to a comfortable fraction of the screen and center it, so the
+## canvas_items stretch scales the UI up to match — then apply the manual
+## multiplier on top. Skipped headless (no window/screen in smoke runs).
+func _init_window_scale() -> void:
+	if DisplayServer.get_name() != "headless":
+		var scr := DisplayServer.window_get_current_screen()
+		var ss := DisplayServer.screen_get_size(scr)
+		if ss.x > 0 and ss.y > 0:
+			var h: int = clampi(int(ss.y * 0.85), 720, ss.y)
+			var w: int = mini(int(h * 16.0 / 9.0), int(ss.x * 0.95))
+			var win := get_window()
+			win.size = Vector2i(w, h)
+			win.position = DisplayServer.screen_get_position(scr) + (ss - Vector2i(w, h)) / 2
+	_apply_ui_scale()
+
+func _apply_ui_scale() -> void:
+	get_window().content_scale_factor = clampf(_ui_scale_user, UI_SCALE_MIN, UI_SCALE_MAX)
+
+func _on_ui_scale_changed(factor: float) -> void:
+	_ui_scale_user = clampf(factor, UI_SCALE_MIN, UI_SCALE_MAX)
+	_apply_ui_scale()
+	_save_ui_scale()
+
+func _load_ui_scale() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://ui.cfg") == OK:
+		_ui_scale_user = clampf(float(cfg.get_value("ui", "scale", 1.0)),
+				UI_SCALE_MIN, UI_SCALE_MAX)
+	settings.ui_scale = _ui_scale_user  # seed the panel's slider before it builds
+
+func _save_ui_scale() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("ui", "scale", _ui_scale_user)
+	cfg.save("user://ui.cfg")
 
 # ======================================================================
 # Physics tuning (SettingsPanel <-> pipeline tuning overlay)
@@ -809,6 +897,8 @@ func _apply_cpu_spec(spec: Dictionary) -> bool:
 	var s: Dictionary = setup["P2"]
 	s["path"] = str(spec.get("combo_dir", ""))
 	s["loaded"] = true
+	s["pos_x"] = NAN  # CPU aims by angle; never let a stale drag override shadow it
+	s["pos_y"] = NAN
 	s["angle_deg"] = float(launch.get("angle_deg", 0.0))
 	s["aim_deg"] = float(launch.get("aim_deg", 180.0))
 	s["power"] = float(launch.get("power_mm_s", 140.0))
@@ -821,6 +911,14 @@ func _apply_cpu_spec(spec: Dictionary) -> bool:
 # ======================================================================
 # Setup-phase ghosts: the loaded top standing at its launch spot
 # ======================================================================
+## A player counts as still-loaded across a run only if its analysis artifacts
+## (props/stats/render GLB) are all present on disk from the prior setup/build.
+func _artifacts_present(player: String) -> bool:
+	for f in ["props_%s.json", "stats_%s.json", "top_%s.glb"]:
+		if not FileAccess.file_exists(pipeline.artifact_path(f % player)):
+			return false
+	return true
+
 func _spawn_ghost(player: String) -> void:
 	if _ghosts.has(player):
 		_ghosts[player].queue_free()
@@ -837,6 +935,11 @@ func _clear_ghosts() -> void:
 		_ghosts[p].queue_free()
 	_ghosts.clear()
 
+func _clear_trail_lines() -> void:
+	for bid in _trail_lines:
+		_trail_lines[bid].queue_free()
+	_trail_lines.clear()
+
 func _update_ghosts(delta: float) -> void:
 	_ghost_rot += delta * 3.0  # slow idle spin, rendering flourish only
 	for p in _ghosts:
@@ -849,11 +952,84 @@ func _update_ghosts(delta: float) -> void:
 		if not body.visible:
 			continue
 		var s: Dictionary = setup[p]
-		var ang: float = deg_to_rad(s["angle_deg"])
-		var pos := _spawn_xy(ang)
+		var pos := _launch_pos(p)
 		body.pose(pos.x, pos.y, 0.0,
 				_ghost_rot * s["spin_dir"], 0.0, 0.0, true, delta,
 				Callable(Arena, "bowl_height"))
+
+# ======================================================================
+# Drag-to-place: grab the active player's top and move it anywhere in-bounds
+# ======================================================================
+## Intersect the mouse ray with the arena surface -> a sim (x,y) clamped
+## in-bounds, or null if it misses. Screen coords are viewport pixels (the space
+## the camera projects from — NOT scaled by content_scale_factor, so no
+## correction is applied; using Control-local coords here would be wrong).
+func _ray_to_surface(screen_pos: Vector2) -> Variant:
+	var cam := cam_rig.cam
+	if cam == null:
+		return null
+	var o := cam.project_ray_origin(screen_pos)
+	var d := cam.project_ray_normal(screen_pos)
+	if absf(d.y) < 1e-6:
+		return null
+	if Arena.SHAPE == "box":
+		var t := -o.y / d.y  # floor plane y = 0
+		if t <= 0.0:
+			return null
+		var hit := o + d * t
+		return Vector2(clampf(hit.x, -Arena.BOX_HX * 0.98, Arena.BOX_HX * 0.98),
+				clampf(hit.z, -Arena.BOX_HY * 0.98, Arena.BOX_HY * 0.98))
+	# bowl: intersect a shallow plane near spawn height, then clamp inside the rim
+	# (the dish is shallow; TopBody.pose re-snaps the ghost's height from the x,y)
+	var h_plane: float = Arena.bowl_height(Arena.R_BOWL) * 0.5
+	var tb := (h_plane - o.y) / d.y
+	if tb <= 0.0:
+		return null
+	var p := o + d * tb
+	var r := sqrt(p.x * p.x + p.z * p.z)
+	if r > Arena.R_BOWL * 0.98:
+		var k: float = Arena.R_BOWL * 0.98 / r
+		p.x *= k
+		p.z *= k
+	return Vector2(p.x, p.z)
+
+## Did a press land on the active player's ghost? (screen-space pixel test —
+## unproject_position and the event position share the viewport pixel space).
+func _press_hits_active_ghost(screen_pos: Vector2) -> bool:
+	if not _ghosts.has(setup_player) or not setup[setup_player]["loaded"]:
+		return false
+	var g: TopBody = _ghosts[setup_player]
+	if not is_instance_valid(g) or not g.visible:
+		return false
+	var cam := cam_rig.cam
+	if cam == null or cam.is_position_behind(g.global_position):
+		return false
+	return cam.unproject_position(g.global_position).distance_to(screen_pos) <= DRAG_PICK_PIXELS
+
+func _input(event: InputEvent) -> void:
+	if state != State.SETUP:
+		return
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		var mb := event as InputEventMouseButton
+		if mb.pressed:
+			# a click over any panel is a UI click, not a stadium grab
+			# (gui_get_hovered_control is computed in the UI's own scaled space)
+			if get_viewport().gui_get_hovered_control() != null:
+				return
+			if _press_hits_active_ghost(mb.position):
+				_dragging_top = true
+				get_viewport().set_input_as_handled()  # starve the camera orbit
+		elif _dragging_top:
+			_dragging_top = false
+			_mark_preview_dirty()  # re-sim from the new spot on release
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _dragging_top:
+		var hit: Variant = _ray_to_surface((event as InputEventMouseMotion).position)
+		if hit != null:
+			var s: Dictionary = setup[setup_player]
+			s["pos_x"] = (hit as Vector2).x
+			s["pos_y"] = (hit as Vector2).y
+		get_viewport().set_input_as_handled()
 
 func _on_pipeline_finished(ok: bool, error: String) -> void:
 	busy_panel.visible = false
@@ -890,6 +1066,8 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 		var combo_dir := str(status.get("combo_dir", "")) if status != null else ""
 		setup[player]["path"] = combo_dir
 		setup[player]["loaded"] = true
+		setup[player]["pos_x"] = NAN  # fresh combo starts at the default rim spot
+		setup[player]["pos_y"] = NAN
 		builder.visible = false
 		_spawn_ghost(player)
 		_refresh_setup_ui()
@@ -929,7 +1107,10 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 		if state == State.SETUP and player == setup_player:
 			var traj: Variant = pipeline.read_json("preview_%s.json" % player)
 			if traj != null:
-				preview_line.show_trajectory(traj, PLAYER_COLORS[player], Callable(Arena, "bowl_height"))
+				# comet head at the launch spot (index 0) so the initial heading
+				# reads clearly while aiming/dragging the top
+				preview_line.show_trajectory(traj, PLAYER_COLORS[player],
+						Callable(Arena, "bowl_height"), 0)
 			_setup_widgets["live"].text = "the CPU locked in the red path — aim against it" \
 					if (vs_cpu and cpu_ready) else ""
 	elif action == "match":
@@ -999,6 +1180,12 @@ func _enter_battle() -> void:
 		bodies[bid] = body
 		follow.append(body)
 	cam_rig.follow_nodes = follow
+	# per-body comet trail: the whole path, highlighted where the top is now
+	_clear_trail_lines()
+	for bid in playback.body_ids():
+		var tl := TrajectoryLine.new()
+		add_child(tl)
+		_trail_lines[bid] = tl
 	arena.add_collision_markers(playback.collisions)
 	preview_line.clear()  # setup preview never bleeds into the battle
 	cpu_line.clear()
@@ -1099,6 +1286,13 @@ func _process(delta: float) -> void:
 		body.pose(float(s["x"]), float(s["y"]), float(s["spin"]), float(s["rot"]),
 				float(s["lean"]), float(s["lean_az"]), bool(s["alive"]), delta,
 				Callable(Arena, "bowl_height"))
+		# comet trail: redraw the body's whole path with the glow at its live spot
+		if _trail_lines.has(bid):
+			var bsteps: Array = playback.body_steps(bid)
+			if bsteps.size() >= 2:
+				_trail_lines[bid].show_trajectory({"steps": bsteps},
+						PLAYER_COLORS.get(bid, Color.WHITE),
+						Callable(Arena, "bowl_height"), body.global_position)
 		if _hud_widgets.has(bid):
 			var rpm := absf(float(s["spin"])) * 60.0 / TAU
 			var status := "" if bool(s["alive"]) else "  ✕ OUT"
