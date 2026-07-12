@@ -325,6 +325,39 @@ first (`numpy`, `trimesh`, `matplotlib`).
    `"%.2e" % v` throws "unsupported format character" on Godot 4.7 for small
    tuning values; non-watertight pool parts emit benign numpy matmul warnings
    during analysis (output props verified NaN-free).
+   Streaming battle playback LANDED 2026-07-11 (5/5 PASS + concurrency
+   self-test, `sim/score_stream.py`), direct owner request — match/solo runs
+   computed their whole ~15k-step trajectory before Godot could render
+   anything, a blocking overlay for up to 30-60s at high RPM (the RPM-ceiling
+   numbers above). `battle.py`'s `simulate_battle` gained optional trailing
+   `stream_path`/`stream_interval_s` kwargs (default `None`/off, byte-identical
+   output otherwise — all 14 pre-existing call sites untouched): an NDJSON
+   side-channel (`stream_header` once, one `batch` line per flush bounded by
+   flush count not step count, a final `done` sentinel) written alongside the
+   existing in-memory accumulation, flushed at output-step granularity (never
+   inside the contact-gated substep loop). `match.py`/`arc_pipeline.py` thread
+   it through for `"match"`/`"solo"` modes only (`"preview"` already
+   round-trips in ~0.15s). Godot: `PipelineClient.gd` tails
+   `stream_<mode>.jsonl` by byte offset (never re-reading the growing file)
+   and emits a new `progress` signal carrying only each poll's delta;
+   `Playback.gd` gained `append_steps` (O(new data), not a full reindex) and a
+   `live` follow-mode that snaps to the latest sample instead of free-scrub;
+   `Main.gd` swaps the busy overlay for an early best-effort battle view once
+   ~1s of sim time buffers, then always performs its normal full authoritative
+   reload on `pipeline.finished` — correctness never depends on the streamed
+   provisional view. A `code-review high` pass caught two real bugs fixed in
+   the same landing: `Playback` never reset `_by_body`/`t_end` between runs
+   (a second match's live-streamed steps would append after the first
+   match's much-later `t_end`, breaking `sample()`'s sorted-time invariant —
+   not caught by autopilot smoke since each run only exercises one match per
+   process); and returning to the title screen mid-stream left stale
+   `_pending_action`/`_live_battle_active` state that could hijack the player
+   back into battle once the abandoned pipeline call finished, or
+   permanently disable the live view for the rest of the session after one
+   mid-stream failure. Also dropped an unnecessary `os.fsync()` per flush
+   (a same-machine scratch file only needs `flush()` for cross-process
+   visibility; fsync's disk-durability barrier worked against the feature's
+   own latency goal). Gate: `docs/streaming-acceptance-criteria.md`.
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
