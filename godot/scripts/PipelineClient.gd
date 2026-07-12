@@ -5,12 +5,25 @@ extends Node
 class_name PipelineClient
 
 signal finished(ok: bool, error: String)
+## Emitted while busy, at most every STREAM_POLL_S, carrying only the NEW
+## records read since the last emission (never the full accumulated
+## history) — so a listener never has to dedup. {"new_steps": [...],
+## "new_events": [...]}. A request whose mode has no stream file (e.g.
+## "preview", or an older Python without this feature) simply never emits
+## this — pure enhancement, no capability handshake needed.
+signal progress(data: Dictionary)
 
 var _pid: int = -1
 var _out_dir: String = ""
 var _busy: bool = false
 var _t_started: float = 0.0
 const TIMEOUT_S := 300.0
+
+var _stream_path: String = ""
+var _stream_offset: int = 0
+var _stream_partial_line: String = ""
+var _stream_poll_accum: float = 0.0
+const STREAM_POLL_S := 0.35
 
 func repo_root() -> String:
 	# godot/ project lives one level under the repo root
@@ -40,6 +53,12 @@ func request(req: Dictionary) -> bool:
 	var status_path := _out_dir.path_join("status.json")
 	if FileAccess.file_exists(status_path):
 		DirAccess.remove_absolute(status_path)
+	_stream_path = _out_dir.path_join("stream_%s.jsonl" % str(req.get("mode", "")))
+	if FileAccess.file_exists(_stream_path):
+		DirAccess.remove_absolute(_stream_path)
+	_stream_offset = 0
+	_stream_partial_line = ""
+	_stream_poll_accum = 0.0
 	var req_path := _out_dir.path_join("request.json")
 	var f := FileAccess.open(req_path, FileAccess.WRITE)
 	if f == null:
@@ -58,10 +77,14 @@ func request(req: Dictionary) -> bool:
 	set_process(true)
 	return true
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if not _busy:
 		set_process(false)
 		return
+	_stream_poll_accum += delta
+	if _stream_poll_accum >= STREAM_POLL_S:
+		_stream_poll_accum = 0.0
+		_tail_stream()
 	var status_path := _out_dir.path_join("status.json")
 	var running := OS.is_process_running(_pid)
 	if FileAccess.file_exists(status_path) and not running:
@@ -83,6 +106,51 @@ func _process(_delta: float) -> void:
 		_busy = false
 		OS.kill(_pid)
 		emit_signal("finished", false, "pipeline timed out")
+
+## Tails _stream_path by byte offset (never re-reads the whole growing
+## file), buffers any trailing partial line, and emits "progress" with only
+## the records new since the last call. A missing/never-appearing stream
+## file (older Python, or "preview"/"setup" modes that don't write one) is a
+## silent permanent no-op — the feature this enables is purely additive.
+func _tail_stream() -> void:
+	if not FileAccess.file_exists(_stream_path):
+		return
+	var f := FileAccess.open(_stream_path, FileAccess.READ)
+	if f == null:
+		return
+	var len_ := f.get_length()
+	if len_ <= _stream_offset:
+		f.close()
+		return
+	f.seek(_stream_offset)
+	var chunk := f.get_buffer(len_ - _stream_offset).get_string_from_utf8()
+	_stream_offset = len_
+	f.close()
+
+	var text := _stream_partial_line + chunk
+	var lines := text.split("\n")
+	_stream_partial_line = lines[-1]  # "" if the chunk ended exactly on a line boundary
+	var new_steps: Array = []
+	var new_events: Array = []
+	for i in range(lines.size() - 1):
+		var line := lines[i].strip_edges()
+		if line == "":
+			continue
+		var parsed: Variant = JSON.parse_string(line)
+		if parsed == null:
+			continue  # a torn/corrupt line — skip rather than crash the poll
+		var rec: Dictionary = parsed
+		match rec.get("kind", ""):
+			"batch":
+				for s in rec.get("steps", []):
+					new_steps.push_back(s)
+				for ev in rec.get("collisions", []):
+					new_events.push_back(ev)
+			# "stream_header"/"done" carry no per-step data Playback needs
+			_:
+				pass
+	if new_steps.size() > 0 or new_events.size() > 0:
+		emit_signal("progress", {"new_steps": new_steps, "new_events": new_events})
 
 func read_json(fname: String) -> Variant:
 	var path := _out_dir.path_join(fname) if _out_dir != "" else runtime_dir().path_join(fname)

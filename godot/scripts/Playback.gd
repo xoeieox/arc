@@ -14,6 +14,11 @@ var t_end: float = 0.0
 var _by_body: Dictionary = {}   # body_id -> {times: PackedFloat32Array, steps: Array}
 var collisions: Array = []
 var loaded: bool = false
+## true while a match/solo run is still streaming in from Python: advance()
+## follows the latest available sample instead of integrating at normal
+## speed, and Main.gd blocks seek/pause/speed input until the final
+## authoritative load_trajectory() call flips this back off.
+var live: bool = false
 
 func load_trajectory(traj: Dictionary) -> void:
 	_by_body.clear()
@@ -33,6 +38,20 @@ func load_trajectory(traj: Dictionary) -> void:
 	t = 0.0
 	loaded = true
 
+## Full reset for a brand-new run — everything load_trajectory() would clear,
+## without needing a trajectory dict in hand yet. Call this whenever
+## returning to setup/title: a second match/solo run's live-streamed steps
+## start again at t=0, and appending them after a prior run's t_end still
+## sitting in _by_body would break the sorted-time invariant sample() relies
+## on (bsearch assumes each body's times are monotonically increasing).
+func reset() -> void:
+	_by_body.clear()
+	collisions = []
+	t = 0.0
+	t_end = 0.0
+	loaded = false
+	live = false
+
 func body_ids() -> Array:
 	var ids := _by_body.keys()
 	ids.sort()
@@ -42,8 +61,32 @@ func body_ids() -> Array:
 func body_steps(bid: String) -> Array:
 	return _by_body.get(bid, {}).get("steps", [])
 
+## Incrementally extends a still-streaming trajectory. Unlike load_trajectory,
+## this never resets t/_by_body — it only appends, so it's cheap to call on
+## every PipelineClient.progress tick (O(new data), not O(total-so-far)) and
+## never yanks playback time backward. Relies on steps arriving in monotonic
+## time order per body (true by construction from battle.py's stream writer).
+func append_steps(new_steps: Array, new_events: Array = []) -> void:
+	for s in new_steps:
+		var bid: String = str(s.get("body_id", "solo"))
+		if not _by_body.has(bid):
+			_by_body[bid] = {"times": PackedFloat32Array(), "steps": []}
+		_by_body[bid]["times"].push_back(float(s["t"]))
+		_by_body[bid]["steps"].push_back(s)
+		t_end = max(t_end, float(s["t"]))
+	for ev in new_events:
+		collisions.push_back(ev)
+	loaded = true
+
 func advance(delta: float) -> void:
 	if not loaded or paused:
+		return
+	if live:
+		# follow the growing edge: hold steady on a stall near a collision
+		# (bursty contact-gated substeps can slow real flush cadence) rather
+		# than guessing ahead of data that hasn't arrived yet.
+		t = t_end
+		emit_signal("time_changed", t)
 		return
 	var was_before_end := t < t_end
 	t = min(t + delta * speed, t_end)

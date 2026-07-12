@@ -235,9 +235,13 @@ def run(request, out_dir):
             raise ValueError("solo mode takes exactly one launch — no opponent")
         player = launches[0]["player"]
         props = match_mod.load_top(tops.get(player))
+        stream_path = os.path.join(out_dir, "stream_solo.jsonl")
+        if os.path.exists(stream_path):
+            os.remove(stream_path)
         traj = battle.simulate_battle(
             [{"id": player, "props": props, "launch": launches[0]}],
-            params, t_max=float(request.get("t_max", 300.0)))
+            params, t_max=float(request.get("t_max", 300.0)),
+            stream_path=stream_path)
         result = match_mod.decide_solo_result(traj, player)
         telemetry_mod = _load("telemetry")
         tell = telemetry_mod.analyze_body(
@@ -256,7 +260,11 @@ def run(request, out_dir):
             "t_max": float(request.get("t_max", 300.0)),
             "launches": [launch_to_velocity(l) for l in request.get("launches", [])],
         }
-        m = match_mod.run_match({p: tops.get(p) for p in tops}, spec_, params)
+        stream_path = os.path.join(out_dir, "stream_match.jsonl")
+        if os.path.exists(stream_path):
+            os.remove(stream_path)
+        m = match_mod.run_match({p: tops.get(p) for p in tops}, spec_, params,
+                                stream_path=stream_path)
         out = os.path.join(out_dir, "match.json")
         with open(out, "w") as f:
             json.dump(m, f)

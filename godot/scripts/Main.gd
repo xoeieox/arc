@@ -30,6 +30,15 @@ var cpu_line: TrajectoryLine         # CPU's locked-in path, shown on purpose
 var _trail_lines: Dictionary = {}    # body_id -> TrajectoryLine (battle comet trail)
 var match_data: Dictionary = {}
 
+# Live streaming: Python may report the trajectory incrementally (see
+# PipelineClient.progress) while a match/solo run is still computing. Once
+# enough simulated time has buffered, the busy overlay swaps for an early,
+# best-effort battle view; playback.live gates scrub/pause/speed input back
+# off until the run finishes and _enter_battle() does its normal full,
+# authoritative reload (which always supersedes whatever the live view showed).
+var _live_battle_active := false
+const LIVE_START_MIN_T := 1.0
+
 # CPU mode (dumb scripted opponent; it locks in first, path shown)
 var vs_cpu: bool = false
 var cpu_ready: bool = false
@@ -119,6 +128,7 @@ func _ready() -> void:
 	pipeline = PipelineClient.new()
 	add_child(pipeline)
 	pipeline.finished.connect(_on_pipeline_finished)
+	pipeline.progress.connect(_on_pipeline_progress)
 
 	arena = Arena.new()
 	add_child(arena)
@@ -441,6 +451,10 @@ func _build_setup_panel() -> void:
 	lock_btn.pressed.connect(_lock_in)
 	row.add_child(lock_btn)
 	_setup_widgets["lock_btn"] = lock_btn
+	var menu_btn := Button.new()
+	menu_btn.text = "Main menu"
+	menu_btn.pressed.connect(_return_to_title)
+	row.add_child(menu_btn)
 	box.add_child(row)
 
 	ui.add_child(setup_panel)
@@ -490,6 +504,13 @@ func _build_battle_hud() -> void:
 		_hud_widgets[p] = l
 	battle_hud.add_child(top_box)
 
+	var menu_btn := Button.new()
+	menu_btn.text = "Main menu"
+	menu_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	menu_btn.position = Vector2(-124, 8)
+	menu_btn.pressed.connect(_return_to_title)
+	battle_hud.add_child(menu_btn)
+
 	var help := Label.new()
 	help.text = "space pause · 1/2/3/4 speed 0.1/0.5/1/2x · ←/→ scrub · N/P jump to collision · F follow · drag orbit · wheel zoom · R replay · esc quit to result"
 	help.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
@@ -513,7 +534,7 @@ func _build_battle_hud() -> void:
 	slider.max_value = 1.0
 	slider.step = 0.001
 	slider.value_changed.connect(func(v: float) -> void:
-		if state == State.BATTLE and not _scrub_from_playback:
+		if state == State.BATTLE and not playback.live and not _scrub_from_playback:
 			playback.seek(v * playback.t_end))
 	battle_hud.add_child(slider)
 	_hud_widgets["slider"] = slider
@@ -552,6 +573,10 @@ func _build_result_panel() -> void:
 	again_btn.text = "New match"
 	again_btn.pressed.connect(_start_setup)
 	row.add_child(again_btn)
+	var menu_btn := Button.new()
+	menu_btn.text = "Main menu"
+	menu_btn.pressed.connect(_return_to_title)
+	row.add_child(menu_btn)
 	box.add_child(row)
 	result_panel.add_child(pc)
 	ui.add_child(result_panel)
@@ -576,11 +601,41 @@ func _enter_title() -> void:
 	_show_only(title_panel)
 	cam_rig.jump_to(Vector3.ZERO, 320.0)
 
+## Bail out to the title screen from setup, battle, or the result screen —
+## there was previously no way back once a mode was picked (setup panel and
+## the result screen only offered "New match", which restarts in the SAME
+## mode). Reuses _start_setup's cleanup so no ghost/trail/body/marker lingers
+## behind the title screen.
+func _return_to_title() -> void:
+	match_data = {}
+	playback.reset()
+	# a match/solo run left running in the background (see _enter_live_battle)
+	# must not hijack whatever screen the player navigates to next: clearing
+	# _pending_action makes _on_pipeline_progress reject any further ticks,
+	# and _on_pipeline_finished's own dispatch reads "" and takes no action.
+	_pending_action = ""
+	_live_battle_active = false
+	for bid in bodies:
+		bodies[bid].queue_free()
+	bodies.clear()
+	arena.clear_markers()
+	preview_line.clear()
+	cpu_line.clear()
+	_clear_trail_lines()
+	_clear_ghosts()
+	cpu_ready = false
+	_preview_dirty = false
+	_deferred_match = false
+	_deferred_solo = false
+	vs_cpu = false
+	solo_mode = false
+	_enter_title()
+
 func _start_setup() -> void:
 	state = State.SETUP
 	setup_player = "P1"
 	match_data = {}
-	playback.loaded = false
+	playback.reset()
 	for bid in bodies:
 		bodies[bid].queue_free()
 	bodies.clear()
@@ -1048,9 +1103,15 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 			printerr("preview error: " + error)
 		else:
 			_alert("Pipeline error:\n" + error)
-		if state == State.SIMULATING:
+		if state == State.SIMULATING or (state == State.BATTLE and playback.live):
 			state = State.SETUP
 			_show_only(setup_panel)
+			playback.reset()
+			_live_battle_active = false
+			for bid in bodies:
+				bodies[bid].queue_free()
+			bodies.clear()
+			_clear_trail_lines()
 		_deferred_match = false
 		_deferred_solo = false
 		return
@@ -1152,7 +1213,60 @@ func _show_stats(player: String) -> void:
 # ======================================================================
 # Battle playback
 # ======================================================================
+## Fires while a match/solo pipeline call is still running (see
+## PipelineClient.progress). Feeds new steps into playback as they arrive,
+## and — once enough simulated time has buffered — swaps the busy overlay for
+## an early, best-effort battle view instead of making the player wait out
+## the full 30-60s worst case before anything is visible.
+func _on_pipeline_progress(data: Dictionary) -> void:
+	if _pending_action != "match" and _pending_action != "solo":
+		return
+	playback.append_steps(data.get("new_steps", []), data.get("new_events", []))
+	if not _live_battle_active and playback.t_end >= LIVE_START_MIN_T:
+		_live_battle_active = true
+		_enter_live_battle()
+	if _live_battle_active:
+		_sync_live_bodies()
+
+## Trimmed variant of _enter_battle() for the still-streaming case: no result,
+## no collision markers yet (deferred to the final authoritative load), just
+## enough to get bodies moving on screen instead of a blocking overlay.
+func _enter_live_battle() -> void:
+	state = State.BATTLE
+	playback.live = true
+	playback.speed = 1.0
+	playback.paused = false
+	for bid in bodies:
+		bodies[bid].queue_free()
+	bodies.clear()
+	_clear_trail_lines()
+	preview_line.clear()
+	cpu_line.clear()
+	_clear_ghosts()
+	_show_only(battle_hud)
+	cam_rig.jump_to(Vector3.ZERO, 260.0)
+
+## Spawns a TopBody/TrajectoryLine for any body_id that has streamed-in data
+## but no node yet. Bodies only ever appear mid-stream, never disappear, so
+## this is a no-op past each body's first tick.
+func _sync_live_bodies() -> void:
+	for bid in playback.body_ids():
+		if bodies.has(bid):
+			continue
+		var body := TopBody.new()
+		body.body_id = bid
+		add_child(body)
+		if not body.load_glb(pipeline.artifact_path("top_%s.glb" % bid)):
+			body.use_placeholder(PLAYER_COLORS.get(bid, Color.WHITE))
+		bodies[bid] = body
+		var tl := TrajectoryLine.new()
+		add_child(tl)
+		_trail_lines[bid] = tl
+	cam_rig.follow_nodes = bodies.values()
+
 func _enter_battle() -> void:
+	_live_battle_active = false
+	playback.live = false
 	state = State.BATTLE
 	var traj: Dictionary = match_data["trajectory"]
 	playback.load_trajectory(traj)
@@ -1298,14 +1412,16 @@ func _process(delta: float) -> void:
 			var status := "" if bool(s["alive"]) else "  ✕ OUT"
 			_hud_widgets[bid].text = "%s  %s  %.0f RPM%s" % [
 				bid, str(match_data.get("tops", {}).get(bid, "")), rpm, status]
-	_hud_widgets["time"].text = "t = %.2fs / %.1fs   speed %.2fx%s" % [
+	_hud_widgets["time"].text = "t = %.2fs / %.1fs   speed %.2fx%s%s" % [
 		playback.t, playback.t_end, playback.speed,
-		"  ⏸" if playback.paused else ""]
+		"  ⏸" if playback.paused else "",
+		"   [simulating live…]" if playback.live else ""]
 	_scrub_from_playback = true
 	_hud_widgets["slider"].set_value_no_signal(
 		playback.t / playback.t_end if playback.t_end > 0 else 0.0)
 	_scrub_from_playback = false
-	if state == State.BATTLE and playback.t >= playback.t_end and not result_panel.visible:
+	if state == State.BATTLE and not playback.live and playback.t >= playback.t_end \
+			and not result_panel.visible:
 		_enter_result()
 	if autopilot and state == State.RESULT:
 		_auto_result_frames += 1
@@ -1325,6 +1441,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if state != State.BATTLE and state != State.RESULT:
 		return
+	if playback.live:
+		return  # streaming: no pause/speed/scrub/replay/collision-jump yet
 	var key := (event as InputEventKey).keycode
 	match key:
 		KEY_SPACE:

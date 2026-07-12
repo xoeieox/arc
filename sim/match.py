@@ -225,10 +225,17 @@ def default_match_spec():
     }
 
 
-def run_match(top_paths, match_spec=None, params=None, out_path=None):
+def run_match(top_paths, match_spec=None, params=None, out_path=None,
+              stream_path=None, stream_interval_s=battle.STREAM_INTERVAL_S):
     """top_paths: {"P1": path, "P2": path} — explicit, required, no defaults.
     Returns {"result": ..., "trajectory": ...}; the match is reproducible from
     (top designs + launch log + seed): re-running the same inputs replays it.
+
+    stream_path, if given, is passed straight through to
+    battle.simulate_battle() so a renderer can follow the match live — see
+    that function's docstring. decide_result below still needs the complete
+    trajectory (simultaneous-death tie-break), so streaming only affects when
+    the battle *animation* becomes visible, not when the result is decided.
     """
     if params is None:
         params = load_params(os.path.join(SIM_DIR, "params.py"))
@@ -244,7 +251,9 @@ def run_match(top_paths, match_spec=None, params=None, out_path=None):
 
     body_specs = [{"id": l["player"], "props": props[l["player"]], "launch": l}
                   for l in spec_["launches"]]
-    traj = battle.simulate_battle(body_specs, params, t_max=spec_.get("t_max"))
+    traj = battle.simulate_battle(body_specs, params, t_max=spec_.get("t_max"),
+                                  stream_path=stream_path,
+                                  stream_interval_s=stream_interval_s)
 
     spin_topple_rad = params.SPIN_TOPPLE_RPM * 2.0 * math.pi / 60.0
     r_out = getattr(params, "R_OUT_MM", 110.0)

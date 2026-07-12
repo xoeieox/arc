@@ -29,11 +29,13 @@ import sys
 import os
 import json
 import math
+import time
 import argparse
 import importlib.util
 
 I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
 MASS_REF_G = 44.6     # PagodaCalm reference mass (g)
+STREAM_INTERVAL_S = 1.0  # min wall-clock seconds between stream_path flushes
 
 
 def load_params(params_path="sim/params.py"):
@@ -401,13 +403,36 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     return sep
 
 
-def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
+def _arena_dict(params):
+    """Stadium geometry as consumed by Godot's Arena/Playback — factored out
+    so the stream_path header (written before the run finishes) and the final
+    traj["arena"] can never drift apart."""
+    return {"shape": _param(params, "STADIUM_SHAPE", "bowl"),
+            "R_bowl_mm": params.R_BOWL_MM, "R_out_mm": _param(params, "R_OUT_MM", 110.0),
+            "bowl_wall_slope": _param(params, "BOWL_WALL_SLOPE", 0.9),
+            "bowl_profile_exp": _param(params, "BOWL_PROFILE_EXP", 3.0),
+            "wall_ledge_slope": _param(params, "WALL_LEDGE_SLOPE", 0.15),
+            "box_half_x_mm": _param(params, "BOX_HALF_X_MM", 260.0),
+            "box_half_y_mm": _param(params, "BOX_HALF_Y_MM", 170.0),
+            "box_out_margin_mm": _param(params, "BOX_OUT_MARGIN_MM", 20.0)}
+
+
+def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
+                    stream_path=None, stream_interval_s=STREAM_INTERVAL_S):
     """Simulate a multi-body segment.
 
     body_specs: list of {"id", "props", "launch": {t,x,y,vx,vy,spin_rpm,spin_dir,...},
                           optional "r_env_override"}
     Bodies whose launch t is after t_start inject mid-segment (design brief §7).
     Returns the trajectory dict (schema v2).
+
+    stream_path, if given, gets an NDJSON side-channel of the trajectory as it
+    is computed (a "stream_header" line, then one "batch" line of new steps/
+    collisions/wall_strikes per flush at most every stream_interval_s wall-
+    clock seconds, then a "done" line) — so a renderer can start drawing a
+    match/solo run before this call returns. Pure side effect: a bad path
+    degrades to no streaming rather than raising, and the returned trajectory
+    is identical with or without it.
     """
     DT = params.DT
     DT_SUB = _param(params, "DT_SUB", 0.004)
@@ -442,7 +467,6 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     K_IMP_DAMP = _param(params, "K_IMP_DAMP", 1.5)
     K_WALL = _param(params, "K_WALL", 400.0)
     K_SURF_TILT_P = _param(params, "K_SURF_TILT", 0.85)
-    R_BOWL = params.R_BOWL_MM
     LEAN_TOPPLE = _param(params, "LEAN_TOPPLE_RAD", 0.65)
     SPIN_TOPPLE = params.SPIN_TOPPLE_RPM * 2.0 * math.pi / 60.0
 
@@ -452,6 +476,46 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
     steps = []
     events = []
     wall_strikes = []
+
+    stream_state = {"f": None, "last_flush": None,
+                    "n_steps": 0, "n_events": 0, "n_ws": 0}
+    if stream_path is not None:
+        try:
+            f = open(stream_path, "w")
+            f.write(json.dumps({"kind": "stream_header", "t_start": t_start,
+                                "dt": DT, "arena": _arena_dict(params)}) + "\n")
+            f.flush()  # visible to a same-machine reader immediately; no
+                       # fsync — this is a scratch file, not durable state
+            stream_state["f"] = f
+            stream_state["last_flush"] = time.monotonic()
+        except OSError as e:
+            print(f"battle: stream_path disabled ({e})", file=sys.stderr)
+
+    def _stream_flush(force=False):
+        f = stream_state["f"]
+        if f is None:
+            return
+        now = time.monotonic()
+        if not force and now - stream_state["last_flush"] < stream_interval_s:
+            return
+        batch_steps = steps[stream_state["n_steps"]:]
+        batch_events = events[stream_state["n_events"]:]
+        batch_ws = wall_strikes[stream_state["n_ws"]:]
+        if batch_steps or batch_events or batch_ws:
+            try:
+                f.write(json.dumps({"kind": "batch", "steps": batch_steps,
+                                    "collisions": batch_events,
+                                    "wall_strikes": batch_ws}) + "\n")
+                f.flush()
+            except OSError as e:
+                print(f"battle: stream write failed, disabling ({e})", file=sys.stderr)
+                stream_state["f"] = None
+                return
+        stream_state["n_steps"] = len(steps)
+        stream_state["n_events"] = len(events)
+        stream_state["n_ws"] = len(wall_strikes)
+        stream_state["last_flush"] = now
+
     contact_budget = {}
     K_GRV_DAMP = _param(params, "K_GRV_DAMP", 0.35)
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
@@ -511,6 +575,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
                 "lean_az": round(b.lean_az, 5),
                 "alive": b.alive,
             })
+        _stream_flush(force=(istep == n_steps))
         if istep == n_steps:
             break
 
@@ -727,18 +792,20 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0):
         t = round(t_start + (istep + 1) * DT, 6)
 
     params.DT_SUB = DT / n_sub_base  # record the configured base, not the last frame's gate
+
+    if stream_state["f"] is not None:
+        try:
+            stream_state["f"].write(json.dumps({"kind": "done"}) + "\n")
+            stream_state["f"].flush()
+            stream_state["f"].close()
+        except OSError:
+            pass
+
     traj = {
         "schema": 2,
         "t_start": t_start,
         "dt": DT,
-        "arena": {"shape": _param(params, "STADIUM_SHAPE", "bowl"),
-                  "R_bowl_mm": R_BOWL, "R_out_mm": _param(params, "R_OUT_MM", 110.0),
-                  "bowl_wall_slope": _param(params, "BOWL_WALL_SLOPE", 0.9),
-                  "bowl_profile_exp": _param(params, "BOWL_PROFILE_EXP", 3.0),
-                  "wall_ledge_slope": _param(params, "WALL_LEDGE_SLOPE", 0.15),
-                  "box_half_x_mm": _param(params, "BOX_HALF_X_MM", 260.0),
-                  "box_half_y_mm": _param(params, "BOX_HALF_Y_MM", 170.0),
-                  "box_out_margin_mm": _param(params, "BOX_OUT_MARGIN_MM", 20.0)},
+        "arena": _arena_dict(params),
         "bodies": {
             b.id: {
                 "name": b.props.get("name", b.id),
