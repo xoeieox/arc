@@ -131,6 +131,9 @@ func sample(bid: String) -> Dictionary:
 	var r1 := float(s1.get("rot", 0.0))
 	out["rot"] = r0 + angle_difference(r0, r1) * f
 	out["alive"] = bool(s0["alive"])
+	# airtime height, local-relative to the dish surface (Phase 2, 2026-07-13);
+	# older trajectories predating this field fall back to grounded (0.0)
+	out["z"] = lerp(float(s0.get("z", 0.0)), float(s1.get("z", 0.0)), f)
 	return out
 
 func next_collision_after(time: float) -> Dictionary:

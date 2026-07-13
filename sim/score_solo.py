@@ -369,7 +369,12 @@ def crit10_energy_honesty(props_path, params_path):
     means post rigid-body-port) + translational + gravitational PE on the
     dish. Bounded per-step rise (same step_tol as score_stadium.py's crit5
     — a dish_slope() modeling approximation, not a bug) and net loss over
-    the run (end <= start)."""
+    the run (end <= start).
+
+    Airborne steps also skipped (Phase 2, 2026-07-13, same reasoning as
+    score_stadium.py's crit5): a solo run can still take a wall-strike
+    vertical kick (K_VKICK_WALL), a discrete injection event outside this
+    conservative-process check."""
     with open(props_path) as f:
         props = json.load(f)
     params = match_mod.load_params(params_path)
@@ -383,7 +388,7 @@ def crit10_energy_honesty(props_path, params_path):
     e_first = e_last = None
     for s in steps:
         r = math.hypot(s["x"], s["y"])
-        if r > r_bowl - 1.0:
+        if r > r_bowl - 1.0 or s.get("airborne", False):
             prev = None
             continue
         e = telemetry.mech_energy(s, body, arena)

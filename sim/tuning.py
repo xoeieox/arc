@@ -32,7 +32,7 @@ SPEC_FORMAT = "arc-tuning-v1"
 
 # group order is presentation order in the settings panel
 GROUPS = ["Collision & Recoil", "Tip Drive & Movement", "Wall Strike",
-          "Stadium", "Spin & Stamina"]
+          "Airtime", "Stadium", "Spin & Stamina"]
 
 def _p(name, group, lo, hi, desc, step=None):
     return {"name": name, "group": group, "min": float(lo), "max": float(hi),
@@ -124,6 +124,23 @@ PARAM_SPECS = [
     _p("K_WALL", "Wall Strike", 0.0, 300.0,
        "Restoring spring in the wall zone (mm/s^2 per mm past the rim) for "
        "slow, non-strike contact."),
+
+    # ---- Airtime (vertical DOF: does a hard hit launch a body?) ----
+    _p("K_VKICK", "Airtime", 0.0, 5.0,
+       "How much a collision's contour-slope 'gear-tooth' signal launches "
+       "both tops vertically. 0 = no airtime from collisions ever."),
+    _p("K_VKICK_WALL", "Airtime", 0.0, 15.0,
+       "Same as K_VKICK but for wall strikes. 0 = no airtime from wall hits. "
+       "Needs a higher range than K_VKICK — a wall strike's own contour-"
+       "slope signal reads smaller than a collision's two-body-averaged one "
+       "on a comparably hard hit, so it takes a bigger gain for the same "
+       "visible airtime."),
+    _p("K_LAND_REST", "Airtime", 0.0, 1.0,
+       "Vertical restitution on landing. Higher = a bouncier dish surface; "
+       "0 = a hop lands dead."),
+    _p("V_LAND_STOP_MM_S", "Airtime", 0.0, 50.0,
+       "Residual landing speed below which a body snaps to fully grounded "
+       "instead of leaving a tiny micro-bounce tail."),
 
     # ---- Stadium (the dish itself; the arena render follows these) ----
     _p("R_BOWL_MM", "Stadium", 60.0, 300.0,

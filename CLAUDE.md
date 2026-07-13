@@ -431,6 +431,81 @@ first (`numpy`, `trimesh`, `matplotlib`).
    corner as a rounded post with a smoothly-varying diagonal normal, gated
    by a new `score_box_stadium.py` crit7).
 
+   Tip-contact realism (Phase 1 of a 3-phase follow-up initiative) LANDED
+   2026-07-13 (7/7 PASS, `sim/score_drive.py`, subagent-reviewed clean),
+   direct playtest feedback: "a needle tip bit produces linear-ish motion
+   when it should really hold a top in place. Same with ball - they all
+   kind of perform the same." `analyze.py` already classified a `tip_type`
+   (point/flat/ball/rubber) per bit but it was discarded before reaching
+   `battle.py` — only `mu_tip` survived, and point/ball shared the same
+   value. `Body` now carries `self.tip_type`; the drive-saturation curve
+   gained an exponent (`TIP_SAT_EXP`, new `battle.py`
+   `TIP_SAT_MM_BY_TYPE={"point":6.0,"ball":1.0}` per-type offset) — but
+   SCOPED to only point/ball (`if b.tip_type in TIP_SAT_MM_BY_TYPE`), after
+   discovering live that applying the exponent globally was NOT "barely
+   affected" for flat/rubber as first assumed (a real ~34% drive reduction),
+   which broke `score_wall.py` crit6 and `score_stadium.py` crit3 until
+   scoped. New `score_drive.py` crit7 gates the magnitude (point/flat drive
+   ratio <=0.015); its self-test found the two new levers (exponent + per-
+   type offset) are SYNERGISTIC, not independently load-bearing — neither
+   alone moves the ratio off baseline, so the self-test disables both
+   together. Full details/changelog: `docs/drive-acceptance-criteria.md`.
+
+   Vertical DOF / airtime (Phase 2 of the same initiative) LANDED
+   2026-07-13 (7/7 PASS, `sim/score_airtime.py`, full regression sweep
+   clean, subagent-reviewed clean — the plan's own "architecturally
+   riskiest phase" callout), same playtest session: "Are battling tops
+   capable of leaving the ground in this sim? ... recoils should
+   absolutely cause air time." The sim was strictly 2D-planar before this —
+   no z/vz state anywhere. `Body` gains `z` (height LOCAL-RELATIVE to the
+   dish surface at the body's x,y — world height = dish_height(r)+z, so
+   "grounded" is always z<=0) and `vz`; a new vertical-integration substep
+   (ballistic, semi-implicit Euler) runs FIRST in the per-body substep loop
+   — before grip and the rotational-torque call — since both need the
+   current substep's airborne state. A collision or wall strike with real
+   contour slope now launches a body vertically (`K_VKICK`/`K_VKICK_WALL`,
+   reusing the SAME contour-slope signal the existing gear-tooth lobe-
+   restitution bonus already computes, so a smooth contour kicks ~0 even on
+   a hard hit). While airborne: grip forces to 0 (auto-zeroing tip-drive and
+   Coulomb friction torque), the dish-slope gravity pull and impulse-
+   velocity floor-friction decay both suspend, and — the one REQUIRED
+   physics correction, not a tuning choice — the gravity-PIVOT torque in
+   `_rotational_torque` suspends too, since it's derived from a ground
+   reaction force that doesn't exist mid-flight; a body in free flight shows
+   genuine torque-free tumbling, itself correct physics for an asymmetric
+   top. Aerodynamic drag torque keeps applying regardless (contact-
+   independent). `telemetry.py::mech_energy` gained vertical KE + the `+z`
+   PE term atomically with the substep-loop change;
+   `score_stadium.py`/`score_solo.py`'s energy-honesty checks gained an
+   airborne exemption (a kick is a discrete injection event, same treatment
+   as the existing wall-spring exemption). Collision detection stays
+   height-agnostic in v1 (a deliberate scope decision — no real 3D
+   collision volumes exist in this codebase's geometry model, and a future
+   "quake bit hopping into another top" should still register as a hit).
+   Godot: `TopBody.gd::pose()` gained an optional `z_rel` param (added to
+   the render height); `Playback.gd::sample()` interpolates `z`;
+   `Main.gd`'s live-playback pose call passes it through (the setup-time
+   ghost call is left on the 0.0 default — never airborne pre-launch).
+   `K_LAND_REST`/`V_LAND_STOP_MM_S`/`K_VKICK`/`K_VKICK_WALL` are explicitly
+   flagged uncalibrated starting placeholders — `K_VKICK`/`K_VKICK_WALL`
+   specifically were raised from an initial guess of 0.15 (13x/40x) after
+   measuring live that 0.15 produced flight times shorter than one emitted
+   frame (DT=0.02s), i.e. mathematically real but never actually visible.
+   Full details/changelog, including two real methodology bugs found and
+   fixed while building this gate (a magnitude-of-sum torque comparison
+   masked by dominant aero drag; a naive per-step ballistic check broken by
+   legitimate mid-flight bounces): `docs/airtime-acceptance-criteria.md`.
+   **Not yet pushed to origin/main** — per this plan's own verification
+   section, a human playtest checkpoint is required before Phase 2 lands,
+   since it changes what a player experiences (see CLAUDE.md's "Confirm
+   magnitude on feel-tuning" convention). One known gate flake unrelated to
+   this phase's code: `score_builder.py` crit5 (live-preview budget,
+   <1.0s) measured ~1.2s on this machine during this session — confirmed
+   via a git-stash A/B test that the identical Phase-1-only committed
+   baseline is equally slow (~1.22s vs Phase 2's ~1.24s, a ~1.6%
+   difference), so this traces to environmental machine load on a very
+   long session, not a Phase 2 regression; needs a quiet-machine re-check.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -479,7 +554,10 @@ sim/
   analyze.py       # STL folder(s) -> mass/I_spin/COM/r(theta)/tip contact geometry + assembly validation
   precompute.py    # STL folder -> props.json (+ --glb render-mesh export)
   simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
-  battle.py        # multi-body segments: contour collision, spin-steal (schema v2)
+  rigidbody.py     # generic quaternion+Euler's-equations RK4 rotational integrator
+                   #  (+ scalar rotation-only fast path); battle.py's rotational core
+  battle.py        # multi-body segments: contour collision, spin-steal, vertical
+                   #  (airtime) DOF (schema v2)
   match.py         # BYO loader + launch-log runner + win-condition decider
                    #  (+ decide_solo_result: one-body terminal state, no decider)
   stats.py         # props -> derived stat panel (documented STAT_DEFS formulas)
@@ -492,25 +570,36 @@ sim/
   score_collision.py   # Unit 2 gate   (5 criteria + teleport/free-energy self-tests)
   score_match.py       # Unit 3 gate   (5 criteria + never-triggers/simultaneous/bundled-default)
   score_stats.py       # Unit 4 gate   (4 criteria + degenerate/identical-input self-tests)
-  score_drive.py       # bit-tip drive gate (6 criteria + parked/free-energy/ceiling/
-                       #  drive-off/swap self-tests; criterion 6 umbrellas the four above)
-  score_wall.py        # wall recoil gate (5 criteria + energy-gain/pinned-slide self-tests)
+  score_drive.py       # bit-tip drive gate (7 criteria + parked/free-energy/ceiling/
+                       #  drive-off/swap/disabled-mechanism self-tests; criterion 6
+                       #  umbrellas the four Unit gates)
+  score_wall.py        # wall recoil gate (6 criteria + energy-gain/pinned-slide self-tests)
   score_stadium.py     # stadium physics gate (6 criteria + pinned/free-energy/
                        #  flat-dish/no-tilt self-tests; telemetry-backed)
-  score_builder.py     # builder+CPU gate (5 criteria + detector self-tests;
+  score_builder.py     # builder+CPU gate (6 criteria + detector self-tests;
                        #  hermetic — runs on a generated synthetic corpus)
-  score_solo.py        # solo sim mode gate (5 criteria: round-trip/terminal-state/
-                       #  physics-parity/no-regression/telemetry self-tests)
-  score_box_stadium.py # box stadium gate (6 criteria: flat-floor/recoil-both-axes/
-                       #  ring-out/no-op/bowl-regression/match-guard self-tests)
+  score_solo.py        # solo sim mode gate (10 criteria: round-trip/terminal-state/
+                       #  physics-parity/no-regression/telemetry + 5 rigid-body-
+                       #  engine physics self-tests)
+  score_box_stadium.py # box stadium gate (7 criteria: flat-floor/recoil-both-axes/
+                       #  ring-out/no-op/bowl-regression/match-guard/corner-normal
+                       #  self-tests)
   score_card.py        # analysis card gate (5+1b criteria + detector self-tests;
                        #  hermetic synthetic archetypes, Tier-0 refs when present)
+  score_rigidbody.py   # rigid-body engine gate (4 criteria: torque-free conservation/
+                       #  fast-spin precession direction+rate/quaternion normalization/
+                       #  torque-injection ramp — gates rigidbody.py standalone)
+  score_airtime.py     # vertical DOF (airtime) gate (7 criteria + ballistic-
+                       #  consistency/continuity/energy-injection self-tests;
+                       #  umbrellas score.py/collision/wall/stadium/solo)
   telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy;
-                   #  shape-aware for the box stadium's non-radial geometry)
-  tuning.py        # physics tuning surface: 42-param catalog + JSON config overlay
+                   #  shape-aware for the box stadium's non-radial geometry;
+                   #  mech_energy: shared rotational+translational+vertical+PE
+                   #  energy formula used by every energy-honesty gate)
+  tuning.py        # physics tuning surface: 48-param catalog + JSON config overlay
   score_tuning.py  # tuning gate (5 criteria + determinism/poisoned-catalog self-tests)
-  params.py        # tunable constants (Unit 1 orbit + collision + stadium groups;
-                   #  + STADIUM_SHAPE/box-extent constants for the box stadium)
+  params.py        # tunable constants (Unit 1 orbit + collision + stadium + airtime
+                   #  groups; + STADIUM_SHAPE/box-extent constants for the box stadium)
   run_all.py       # pipeline: folder -> precompute -> simulate -> score
 godot/
   project.godot

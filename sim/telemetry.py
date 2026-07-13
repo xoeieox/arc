@@ -106,7 +106,14 @@ def mech_energy(step, body_meta, arena, params_g=9806.65):
     which silently dropped all nutation kinetic energy. Falls back to the
     old scalar approximation for older trajectories that only carry "spin"
     (e.g. hermetic gate fixtures built by hand) so this stays a drop-in
-    replacement rather than a hard schema requirement."""
+    replacement rather than a hard schema requirement.
+
+    Vertical (airtime) terms added atomically with Phase 2's substep-loop
+    change (2026-07-13): world height = dish_height(r) + step["z"] (z is
+    LOCAL-RELATIVE height above the dish surface at the body's x,y — see
+    battle.py's Body.z docstring), and vertical KE is 0.5*m*vz^2. Falls back
+    to z=0/vz=0 for older trajectories predating these fields, so a grounded
+    body (z always exactly 0) is numerically unaffected."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import battle
     r = math.hypot(step["x"], step["y"])
@@ -116,7 +123,8 @@ def mech_energy(step, body_meta, arena, params_g=9806.65):
         BOWL_PROFILE_EXP=arena.get("bowl_profile_exp", 3.0),
         WALL_LEDGE_SLOPE=arena.get("wall_ledge_slope", 0.15),
         STADIUM_SHAPE=arena.get("shape", "bowl"))
-    z = battle.dish_height(r, fake)
+    z_rel = step.get("z", 0.0)
+    z = battle.dish_height(r, fake) + z_rel
     m = body_meta["total_mass_g"]
 
     I_diag = body_meta.get("I_diag")
@@ -127,7 +135,8 @@ def mech_energy(step, body_meta, arena, params_g=9806.65):
     else:
         rot_ke = 0.5 * body_meta["I_spin"] * step["spin"] ** 2
 
-    trans_ke = 0.5 * m * (step["vx"] ** 2 + step["vy"] ** 2)
+    vz = step.get("vz", 0.0)
+    trans_ke = 0.5 * m * (step["vx"] ** 2 + step["vy"] ** 2 + vz * vz)
     return rot_ke + trans_ke + m * params_g * z
 
 

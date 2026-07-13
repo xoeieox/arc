@@ -253,6 +253,56 @@ K_IMP_DAMP = 0.5           # impulse-velocity floor-friction decay (1/s) —
                            # glides (tip slip is spin-dominated), and the dish
                            # now recovers knockback via gravity instead of
                            # velocity decay doing all the work
+
+# Airtime / vertical DOF (Phase 2, 2026-07-13; battle.py only; gate:
+# sim/score_airtime.py). A collision or wall strike with real contour slope
+# can now launch a body vertically (z, local-relative height above the dish
+# surface at its current x,y) — a genuine ballistic hop, not a rendering
+# trick. All four constants below are uncalibrated starting placeholders
+# (first landing of the mechanism; expect a real tuning pass once played by
+# the owner — see the "human playtest checkpoint" step in this initiative's
+# plan). K_VKICK/K_VKICK_WALL specifically: an initial guess of 0.15 (matched
+# to the OTHER K_VKICK*-family constants' typical scale) measured out to a
+# flight time of ~1.5ms even on the hardest Tier-0-reference collision in a
+# canonical head-on scenario (J~21000) — shorter than one emitted frame
+# (DT=0.02s), so it never survived to a single non-zero emitted z step.
+# Raised ~13x to 2.0 so a genuinely hard hit produces an OBSERVABLE (multi-
+# frame) hop while a glancing hit still stays near-invisible (both terms
+# scale with |J|, so the relative differentiation is unchanged) — a starting
+# point chosen to make the mechanism testable and visible, not a felt-right
+# magnitude, which is exactly what the playtest checkpoint is for.
+K_LAND_REST = 0.15        # landing restitution (vz_out = -vz_in * this):
+                           # heavily damped, matching a real dish's felt/
+                           # plastic surface — most of the vertical energy
+                           # is absorbed on touchdown, not bounced back
+V_LAND_STOP_MM_S = 5.0     # residual landing speed below which vz snaps to
+                           # exactly 0 (airborne=False) instead of leaving an
+                           # infinite micro-bounce tail
+K_VKICK = 2.0              # collision vertical-kick gain: vz_kick =
+                           # K_VKICK*|sin(phi)|*|J|/mass, phi = the SAME
+                           # contour-slope signal _resolve_contact's lobe-
+                           # restitution bonus already computes — a smooth/
+                           # near-circular contour (phi~0) kicks ~0 even on
+                           # a hard hit; a lobed/spiky top launches real
+                           # airtime. Phenomenological (r_env is a Z-collapsed
+                           # contour, so there's no real 3D contact point for
+                           # a first-principles linear-impulse derivation) —
+                           # mirrors the existing lobe-strike precedent.
+K_VKICK_WALL = 6.0         # wall-strike vertical-kick gain, same form as
+                           # K_VKICK but off the wall-strike's own J_wall/
+                           # slope_at (independently tunable — matches how
+                           # E_RESTITUTION/WALL_RESTITUTION and other
+                           # restitution-family pairs are already separately
+                           # tuned in this codebase, not shared). Needs a
+                           # higher gain than K_VKICK for comparable airtime:
+                           # a wall strike's phi_wall reads ONE body's own
+                           # contour slope at a single contact angle, smaller
+                           # in the canonical hard-strike scenario
+                           # (score_wall.py's vx=650mm/s launch, phi_wall
+                           # ~0.09 rad) than a collision's TWO-body-averaged
+                           # phi (~0.2-0.5 rad in a canonical head-on hit) —
+                           # calibrated the same way, for an observable
+                           # (multi-frame) hop on that same canonical strike.
 DT_SUB = 0.004             # base collision substep (s); DT/DT_SUB substeps per
                            # emit on frames where no contact is possible
 # Contact-gated substep refinement (2026-07-06, the 0-20,000 rpm enabler; see

@@ -218,7 +218,12 @@ def crit5_energy_honesty(traj, step_tol=0.01, end_tol=0.0):
     actually matters: total energy still ends far below where it started
     every run (spin/translational KE decays ~96%+ over a lifetime) — this
     only loosens the per-step transient bound, not the no-net-free-energy
-    check."""
+    check.
+
+    Airborne steps also skipped (Phase 2, 2026-07-13): a vertical kick is a
+    discrete injection event, not a conservative process, exactly like the
+    existing wall-spring exemption below — the mechanism's own honesty is
+    gated separately (score_airtime.py)."""
     meta = traj["bodies"]["A"]
     arena = traj.get("arena", {})
     r_bowl = arena.get("R_bowl_mm", 80.0)
@@ -229,8 +234,10 @@ def crit5_energy_honesty(traj, step_tol=0.01, end_tol=0.0):
     e_last = None
     for s in steps:
         r = math.hypot(s["x"], s["y"])
-        if r > r_bowl - 1.0:
-            prev = None  # wall spring stores/releases energy; skip
+        if r > r_bowl - 1.0 or s.get("airborne", False):
+            prev = None  # wall spring / an in-flight kick stores or
+                         # releases energy outside the conservative process
+                         # this tolerance checks; skip
             continue
         e = _mech_energy(s, meta, arena)
         if e_first is None:

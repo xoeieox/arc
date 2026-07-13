@@ -75,9 +75,12 @@ func _combined_aabb(root: Node3D) -> AABB:
 
 ## Pose from an interpolated trajectory sample (sim mm coordinates: x,y in the
 ## horizontal plane; Godot: x->x, sim y->z, up=y). bowl_h = visual bowl height.
+## z_rel is the sim's airtime height LOCAL-RELATIVE to the dish surface at
+## (x,y) (Phase 2, 2026-07-13) — added on top of bowl_height_fn's result,
+## same convention as sim/battle.py's world height = dish_height(r)+z.
 func pose(x: float, y: float, spin: float, rot: float, lean: float, lean_az: float,
-		alive: bool, delta: float, bowl_height_fn: Callable) -> void:
-	var h: float = bowl_height_fn.call(sqrt(x * x + y * y))
+		alive: bool, delta: float, bowl_height_fn: Callable, z_rel: float = 0.0) -> void:
+	var h: float = bowl_height_fn.call(sqrt(x * x + y * y)) + z_rel
 	position = Vector3(x, h, y)
 	dead = not alive
 

@@ -1404,7 +1404,7 @@ func _process(delta: float) -> void:
 		body.visible = true
 		body.pose(float(s["x"]), float(s["y"]), float(s["spin"]), float(s["rot"]),
 				float(s["lean"]), float(s["lean_az"]), bool(s["alive"]), delta,
-				Callable(Arena, "bowl_height"))
+				Callable(Arena, "bowl_height"), float(s.get("z", 0.0)))
 		# comet trail: redraw the body's whole path with the glow at its live spot
 		if _trail_lines.has(bid):
 			var bsteps: Array = playback.body_steps(bid)

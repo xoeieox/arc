@@ -127,6 +127,19 @@ class Body:
         self.vx_grv = 0.0   # stadium channel: gravity-slope pull on the dish
         self.vy_grv = 0.0
         self.in_wall_zone = False  # last-substep wall contact (strike = crossing in)
+        # Vertical (airtime) state: z is height LOCAL-RELATIVE to the dish
+        # surface at the body's current (x,y) — world render height is
+        # dish_height(r)+z — so "grounded" is always just z<=0 regardless of
+        # where on the dish the body sits, reusing dish_slope/contact_tilt_
+        # factor/grip's existing surface-relative convention rather than a
+        # second, incompatible one. z stays exactly 0.0 while airborne=False
+        # (grounded bodies never touch these fields); a collision/wall-
+        # strike vertical kick sets vz>0 and airborne=True, and the substep
+        # loop's ballistic integration (step 0a, must run before grip/torque
+        # — see simulate_battle) owns z/vz from then until landing.
+        self.z = 0.0
+        self.vz = 0.0
+        self.airborne = False
 
         r_env = r_env_override if r_env_override is not None else props.get("r_env")
         if not r_env:
@@ -456,7 +469,16 @@ def _rotational_torque(q, omega_body, b, params, grip):
     # score_rigidbody.py's crit2 because that check only ever compared
     # abs(precession rate) to theory, never direction — also fixed, see
     # that file.
-    tau_gravity = rb.cross3_s(Fg_body, r_contact_body)
+    #
+    # Airborne (Phase 2, 2026-07-13): this torque is DERIVED from the
+    # ground's normal reaction force at the contact point — mid-flight
+    # there is no ground, so no such force exists, and continuing to apply
+    # it would precess the body around a phantom pivot. A body in free
+    # flight shows genuine torque-free tumbling (angular momentum exactly
+    # conserved), itself correct, interesting physics for an asymmetric
+    # top, not a degenerate case. This is a REQUIRED physics correction,
+    # not a judgment call — score_airtime.py crit4 gates it directly.
+    tau_gravity = (0.0, 0.0, 0.0) if b.airborne else rb.cross3_s(Fg_body, r_contact_body)
 
     N = b.mass * G * grip
     omega_world = rot_fwd(omega_body)
@@ -542,6 +564,22 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
         b1.vy_imp -= J * sny / b1.mass
         b2.vx_imp += J * snx / b2.mass
         b2.vy_imp += J * sny / b2.mass
+
+        # Vertical kick (Phase 2, 2026-07-13): a phenomenological term, not
+        # a first-principles 3D contact derivation (r_env is a documented
+        # Z-collapsed projection, so there's no real 3D contact point for
+        # the linear impulse) — matches the existing gear-tooth lobe-strike
+        # precedent above: reuses the SAME phi (contour-slope) signal, so a
+        # smooth/near-circular contour (phi~0) produces ~0 kick even on a
+        # hard hit, while a lobed/spiky top launches real airtime. Applied
+        # to BOTH bodies (a strike launches both sides of the contact).
+        K_VKICK = _param(params, "K_VKICK", 0.15)
+        vz_kick = K_VKICK * abs(math.sin(phi)) * abs(J)
+        if vz_kick > 0.0:
+            b1.vz += vz_kick / b1.mass
+            b1.airborne = True
+            b2.vz += vz_kick / b2.mass
+            b2.airborne = True
 
         # the lobe's contribution converts rotational energy into that extra
         # knockback, so it's paid from spin — but only the faster-spinning
@@ -842,6 +880,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 # nutation KE entirely.
                 "wx": round(float(b.omega_body[0]), 5),
                 "wy": round(float(b.omega_body[1]), 5),
+                # Vertical (airtime) state — additive (Phase 2, 2026-07-13),
+                # schema stays "2". z is LOCAL-RELATIVE height above the
+                # dish surface at (x,y): world render height is
+                # dish_height(r)+z. Older trajectories lack these fields;
+                # consumers fall back to z=0/vz=0/airborne=False.
+                "z": round(b.z, 4),
+                "vz": round(b.vz, 4),
+                "airborne": b.airborne,
                 "alive": b.alive,
             })
         _stream_flush(force=(istep == n_steps))
@@ -860,13 +906,46 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
         for _ in range(n_sub):
             live = [b for b in active if b.alive]
             for b in live:
+                # 0a. vertical (airtime) integration — MUST run before grip
+                #    (step 0) and the rotational torque call (steps 1-2):
+                #    both need THIS substep's current airborne state (grip
+                #    forced to 0 below; gravity-pivot torque suspended
+                #    inside _rotational_torque). Simple ballistic (semi-
+                #    implicit Euler), not RK4 — vertical motion has none of
+                #    the gyroscopic stiffness that justifies RK4 for
+                #    orientation, and every existing translational channel
+                #    is already plain symplectic Euler, not RK4. Landing is
+                #    a heavily damped bounce (K_LAND_REST), snapped to rest
+                #    below a small residual-velocity floor (V_LAND_STOP_MM_S)
+                #    so it doesn't micro-bounce forever; a real (if small)
+                #    bounce keeps airborne=True for one more flight.
+                if b.airborne:
+                    b.vz -= G * dt_sub
+                    b.z += b.vz * dt_sub
+                    if b.z <= 0.0:
+                        b.z = 0.0
+                        K_LAND_REST = _param(params, "K_LAND_REST", 0.15)
+                        V_LAND_STOP = _param(params, "V_LAND_STOP_MM_S", 5.0)
+                        v_land = -b.vz * K_LAND_REST
+                        if abs(v_land) > V_LAND_STOP:
+                            b.vz = v_land
+                            b.airborne = True
+                        else:
+                            b.vz = 0.0
+                            b.airborne = False
+
                 # 0. contact grip: r0 is the pre-move position this substep,
                 #    shared by the tilt-dependent normal force below (tip
                 #    torque, drive accel, and the new bite term all use the
                 #    SAME grip factor so a top that's fighting the slope
-                #    loses traction everywhere at once, not just partially)
+                #    loses traction everywhere at once, not just partially).
+                #    Forced to 0 while airborne (Phase 2) — nothing to grip
+                #    mid-flight — which automatically zeroes tip-drive
+                #    (a_cmd/a_bite, both scale with grip) and the rotational
+                #    Coulomb friction torque (N = mass*G*grip) with no
+                #    separate gate needed at either site.
                 r0 = math.hypot(b.x, b.y)
-                grip = contact_tilt_factor(b, r0, params)
+                grip = 0.0 if b.airborne else contact_tilt_factor(b, r0, params)
 
                 # 1+2. rigid-body rotational update: gravity-pivot + Coulomb
                 #    contact-friction torque (see _rotational_torque), RK4-
@@ -983,23 +1062,31 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 #     circling where v_tan^2/r = a_g stays; faster rides
                 #     higher, and as spin (via the rolling ceiling) decays
                 #     it spirals into the center pocket. Rolling resistance
-                #     damps the channel so radial surges settle.
-                r = math.hypot(b.x, b.y)
-                if r > 1e-9:
-                    zp = dish_slope(r, params)
-                    a_g = -G * zp / (1.0 + zp * zp)
-                    b.vx_grv += a_g * (b.x / r) * dt_sub
-                    b.vy_grv += a_g * (b.y / r) * dt_sub
-                b.vx_grv *= grv_decay
-                b.vy_grv *= grv_decay
+                #     damps the channel so radial surges settle. Suspended
+                #     entirely while airborne (Phase 2) — this whole channel
+                #     models a surface-constraint reaction (both the pull
+                #     and its rolling-resistance decay), and there's no
+                #     surface constraint mid-air; vx_grv/vy_grv simply hold
+                #     their pre-liftoff value until landing.
+                if not b.airborne:
+                    r = math.hypot(b.x, b.y)
+                    if r > 1e-9:
+                        zp = dish_slope(r, params)
+                        a_g = -G * zp / (1.0 + zp * zp)
+                        b.vx_grv += a_g * (b.x / r) * dt_sub
+                        b.vy_grv += a_g * (b.y / r) * dt_sub
+                    b.vx_grv *= grv_decay
+                    b.vy_grv *= grv_decay
 
                 # 2d. all three channels -> position
                 b.x += (b.vx_imp + b.vx_drv + b.vx_grv) * dt_sub
                 b.y += (b.vy_imp + b.vy_drv + b.vy_grv) * dt_sub
 
-                # 3. impulse velocity decays (floor friction)
-                b.vx_imp *= imp_decay
-                b.vy_imp *= imp_decay
+                # 3. impulse velocity decays (floor friction) — gated off
+                #    while airborne (Phase 2): floor friction with no floor.
+                if not b.airborne:
+                    b.vx_imp *= imp_decay
+                    b.vy_imp *= imp_decay
 
                 # 4. arena wall (shape-generic via wall_probe: bowl = radial,
                 #    box = nearest axis-aligned wall). A body CROSSING into
@@ -1038,12 +1125,27 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                         # wall; angular impulse ~ scrub * J_wall * r_blade,
                         # capped per strike, never flips the spin sign
                         J_wall = b.mass * (1.0 + W_E) * v_r
-                        r_blade = b.r_at(math.atan2(e_ry, e_rx))
+                        wall_angle = math.atan2(e_ry, e_rx)
+                        r_blade = b.r_at(wall_angle)
                         dspin = (_param(params, "WALL_SPIN_SCRUB", 0.2)
                                  * J_wall * r_blade / b.I_spin)
                         dspin = min(dspin,
                                     _param(params, "WALL_SCRUB_CAP", 0.05) * abs(b.spin))
                         b.spin -= math.copysign(dspin, b.spin)
+
+                        # Vertical kick (Phase 2, 2026-07-13): same
+                        # phenomenological form as _resolve_contact's,
+                        # reusing this body's own contour slope at the wall
+                        # contact angle (phi_wall) so a smooth rim slides
+                        # along the wall with ~0 airtime while a lobed/spiky
+                        # rim genuinely bounces off it.
+                        wall_slope = b.slope_at(wall_angle)
+                        phi_wall = math.atan2(wall_slope, max(r_blade, 1e-6))
+                        K_VKICK_WALL = _param(params, "K_VKICK_WALL", 0.15)
+                        vz_kick_wall = K_VKICK_WALL * abs(math.sin(phi_wall)) * abs(J_wall) / b.mass
+                        if vz_kick_wall > 0.0:
+                            b.vz += vz_kick_wall
+                            b.airborne = True
 
                         # --- transverse (off-axis) angular impulse: rigid-
                         # body port (Phase 1c, 2026-07-12). Same pattern as
