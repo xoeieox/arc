@@ -32,7 +32,7 @@ SPEC_FORMAT = "arc-tuning-v1"
 
 # group order is presentation order in the settings panel
 GROUPS = ["Collision & Recoil", "Tip Drive & Movement", "Wall Strike",
-          "Airtime", "Stadium", "Spin & Stamina"]
+          "Airtime", "Quake Bit", "Stadium", "Spin & Stamina"]
 
 def _p(name, group, lo, hi, desc, step=None):
     return {"name": name, "group": group, "min": float(lo), "max": float(hi),
@@ -141,6 +141,17 @@ PARAM_SPECS = [
     _p("V_LAND_STOP_MM_S", "Airtime", 0.0, 50.0,
        "Residual landing speed below which a body snaps to fully grounded "
        "instead of leaving a tiny micro-bounce tail."),
+
+    # ---- Quake Bit (only affects tops with a quake-classified bit) ----
+    _p("K_QUAKE_RATE", "Quake Bit", 0.0, 0.2,
+       "Roughly how often (per frame) a quake-tip top spontaneously hops. "
+       "0 = a quake bit behaves like any other tip (no hopping)."),
+    _p("K_QUAKE_HOP", "Quake Bit", 0.0, 600.0,
+       "Hop strength (mm/s) at full spin — scales down as the top loses "
+       "spin, so a nearly-stopped quake top barely hops."),
+    _p("K_QUAKE_DRAIN", "Quake Bit", 0.0, 10.0,
+       "Spin cost of a hop. Higher = quake tops burn stamina faster for "
+       "the same hop strength."),
 
     # ---- Stadium (the dish itself; the arena render follows these) ----
     _p("R_BOWL_MM", "Stadium", 60.0, 300.0,

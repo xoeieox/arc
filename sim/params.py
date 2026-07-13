@@ -303,6 +303,36 @@ K_VKICK_WALL = 6.0         # wall-strike vertical-kick gain, same form as
                            # phi (~0.2-0.5 rad in a canonical head-on hit) —
                            # calibrated the same way, for an observable
                            # (multi-frame) hop on that same canonical strike.
+
+# Quake bit (Phase 3, 2026-07-13; battle.py only; gate: sim/score_quake.py).
+# A real Beyblade-community bit type designed to induce erratic, unpredictable
+# hopping under spin — unlike K_VKICK/K_VKICK_WALL (impulse-triggered, off a
+# real collision/wall event), quake is SELF-triggered: a deterministic
+# pseudo-random per-frame check (battle.py's _quake_phase, salted per body,
+# NOT a stateful RNG — replay-determinism falls out for free). All three
+# constants are uncalibrated starting placeholders, same convention as the
+# Phase 2 airtime constants above.
+K_QUAKE_RATE = 0.03        # per-frame trigger probability (roughly — _quake_
+                           # phase isn't perfectly uniform). ~3% of DT=0.02s
+                           # frames -> a few events per second while alive.
+K_QUAKE_HOP = 220.0        # vertical-kick velocity (mm/s) AT FULL SPIN
+                           # (spin_0); scales down linearly with spin_frac =
+                           # |spin|/spin_0, so a nearly-stopped top barely
+                           # hops. 220mm/s gives a ~45ms flight (>2 emitted
+                           # frames at DT=0.02s) at full spin — same
+                           # "must be observable, not just mathematically
+                           # nonzero" bar K_VKICK/K_VKICK_WALL were held to.
+                           # A smaller, correlated lateral "stumble" (0.4x
+                           # this, battle.py-internal, not a separate dial)
+                           # fires the same event in a deterministic-pseudo-
+                           # random direction (_quake_direction).
+K_QUAKE_DRAIN = 2.5        # spin-payment gain for a quake event's injected
+                           # KE (vertical + lateral): dspin = K_QUAKE_DRAIN *
+                           # ke_injected / (I_spin * |spin|), capped per-
+                           # event at 5% of current |spin| (battle.py's
+                           # QUAKE_DRAIN_CAP_FRAC — a safety bound, not a
+                           # feel dial, so not exposed here).
+
 DT_SUB = 0.004             # base collision substep (s); DT/DT_SUB substeps per
                            # emit on frames where no contact is possible
 # Contact-gated substep refinement (2026-07-06, the 0-20,000 rpm enabler; see

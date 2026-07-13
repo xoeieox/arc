@@ -495,16 +495,85 @@ first (`numpy`, `trimesh`, `matplotlib`).
    fixed while building this gate (a magnitude-of-sum torque comparison
    masked by dominant aero drag; a naive per-step ballistic check broken by
    legitimate mid-flight bounces): `docs/airtime-acceptance-criteria.md`.
-   **Not yet pushed to origin/main** — per this plan's own verification
-   section, a human playtest checkpoint is required before Phase 2 lands,
-   since it changes what a player experiences (see CLAUDE.md's "Confirm
-   magnitude on feel-tuning" convention). One known gate flake unrelated to
-   this phase's code: `score_builder.py` crit5 (live-preview budget,
-   <1.0s) measured ~1.2s on this machine during this session — confirmed
-   via a git-stash A/B test that the identical Phase-1-only committed
-   baseline is equally slow (~1.22s vs Phase 2's ~1.24s, a ~1.6%
-   difference), so this traces to environmental machine load on a very
-   long session, not a Phase 2 regression; needs a quiet-machine re-check.
+   Pushed to origin/main 2026-07-13 per direct owner instruction to
+   proceed rather than wait — a real, separate blocker (battle-mode
+   preload/timeout, see below) currently prevents live battle playtesting
+   on this machine, so the plan's own playtest-checkpoint step couldn't
+   happen; magnitudes stay flagged uncalibrated pending that pass whenever
+   it becomes possible. One known gate flake unrelated to this phase's
+   code: `score_builder.py` crit5 (live-preview budget, <1.0s) measured
+   ~1.2s on this machine during this session — confirmed via a git-stash
+   A/B test that the identical Phase-1-only committed baseline is equally
+   slow (~1.22s vs Phase 2's ~1.24s, a ~1.6% difference), so this traces to
+   environmental machine load on a very long session, not a Phase 2
+   regression; needs a quiet-machine re-check.
+
+   Separately, the owner reported (2026-07-13) that BATTLE mode (not solo,
+   which works) takes close to a minute+ to preload before playout starts,
+   and hit a "pipeline timed out" error before a battle finished rendering
+   — confirmed pre-existing (a git-stash A/B test on the SAME preview
+   scenario showed the pre-Phase-1 committed baseline was equally slow),
+   so not caused by this session's tip-drive/airtime/quake work. Needs its
+   own dedicated investigation in a future session — likely candidates:
+   `battle.py`'s spin-gated substep refinement (`frame_n_sub`, fires on
+   spin magnitude ALONE, unlike the contact gate, so even solo/preview runs
+   at moderate-to-high rpm multiply substep count significantly) or the
+   streaming-battle-playback pipeline's own timeout configuration. Not
+   chased further this session per direct owner instruction to move on
+   and close out rather than open a new investigation.
+
+   Quake bit (Phase 3, the final phase of this initiative) LANDED
+   2026-07-13 (6/6 PASS, `sim/score_quake.py`, full regression sweep
+   clean including the 3-gate umbrella, subagent-reviewed clean), same
+   playtest session: "the 'quake' bit is specifically designed to induce
+   jumping and erratic behavior (which I see in the animation, but not in
+   the physics)." The quake bit had zero representation anywhere in the
+   codebase before this — no keyword classification, no mechanism. Unlike
+   Phase 2's collision/wall vertical kicks (impulse-triggered off a real
+   contact event), quake is SELF-triggered: a deterministic pseudo-random
+   per-frame check (`battle.py`'s `_quake_phase`, `hashlib`-salted per
+   body, NOT a stateful RNG — replay determinism falls out for free),
+   computed ONCE per emitted frame (never per-substep, since a frame's
+   substep count varies with spin/contact state) and applied BEFORE that
+   frame's emission so the kicked state is what actually gets recorded.
+   A trigger launches the body vertically (reusing Phase 2's vertical-DOF
+   substrate exactly) plus a smaller, independently-salted "stumble" in a
+   deterministic-pseudo-random direction, both funded from spin (a
+   per-event drain cap, `QUAKE_DRAIN_CAP_FRAC`, is a battle.py MODULE-level
+   constant specifically so it's monkey-patchable for gate self-tests).
+   `analyze.py` gained quake keyword classification (pending verification
+   against real community naming, not a blocker per its own docstring).
+   Deliberate scope deviation from the original plan: this phase does NOT
+   modify `score_drive.py`'s existing `crit3_energy_ledger` to "widen" it
+   for quake — that check is deliberately narrow-scoped and already gated;
+   `score_quake.py` has its own independently-scoped energy-honesty
+   criterion instead, following the same shape without risking the
+   existing formula. Three real design bugs were found and fixed WHILE
+   building this gate (not pre-existing, discovered live): (1) an
+   erraticness self-test comparing quake-tip vs flat-tip heading variance
+   averaged over a whole run diluted to near-nothing (quake only fires
+   ~3% of frames); a second attempt (variance in near-vs-far-from-event
+   windows) actually INVERTED because ordinary steady orbital turning
+   has large but consistent heading change that isn't "erratic" in any
+   meaningful sense — landed on a direct per-event before/after deflection
+   measurement instead; (2) an energy-honesty check that compared observed
+   spin payment against a formula reading its OWN gain from the same
+   trajectory's metadata, so disabling the gain also zeroed the "expected"
+   value together — a genuinely broken drain path and an honestly-
+   configured zero-cost hop were indistinguishable; replaced with a
+   proportionality check (2x the gain should ~2x the payment) with a self-
+   test that clamps the drain CAP instead; (3) that same check also needed
+   to subtract ambient aerodynamic drag (which decays spin every frame
+   regardless of quake, and at typical battle spin is roughly an order of
+   magnitude larger than the quake-specific payment) using the same
+   aero-only baseline formula `score_drive.py`'s crit5 already uses — full
+   details in `docs/quake-acceptance-criteria.md`'s changelog section.
+   `K_QUAKE_RATE`/`K_QUAKE_HOP`/`K_QUAKE_DRAIN` are uncalibrated starting
+   placeholders, same convention as Phase 2's constants. Pushed to
+   origin/main same day, closing out this 3-phase initiative for the
+   session per direct owner instruction to move on rather than wait for a
+   live playtest (currently blocked by the battle-mode preload/timeout
+   issue noted above).
 
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
@@ -592,11 +661,14 @@ sim/
   score_airtime.py     # vertical DOF (airtime) gate (7 criteria + ballistic-
                        #  consistency/continuity/energy-injection self-tests;
                        #  umbrellas score.py/collision/wall/stadium/solo)
+  score_quake.py       # quake bit gate (6 criteria + erratic-heading/
+                       #  determinism/energy self-tests; umbrellas
+                       #  score_drive.py/score_solo.py/score_airtime.py)
   telemetry.py     # trajectory -> behavior tells (revs, parked %, radial occupancy;
                    #  shape-aware for the box stadium's non-radial geometry;
                    #  mech_energy: shared rotational+translational+vertical+PE
                    #  energy formula used by every energy-honesty gate)
-  tuning.py        # physics tuning surface: 48-param catalog + JSON config overlay
+  tuning.py        # physics tuning surface: 51-param catalog + JSON config overlay
   score_tuning.py  # tuning gate (5 criteria + determinism/poisoned-catalog self-tests)
   params.py        # tunable constants (Unit 1 orbit + collision + stadium + airtime
                    #  groups; + STADIUM_SHAPE/box-extent constants for the box stadium)

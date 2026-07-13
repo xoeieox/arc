@@ -30,6 +30,7 @@ import os
 import json
 import math
 import time
+import hashlib
 import argparse
 import importlib.util
 
@@ -68,6 +69,15 @@ TIP_SAT_MM_BY_TYPE = {
                    # patch saturates EASIER at a given a_tip — same
                    # mu_tip as point, distinctly more mobile feel
 }
+
+# Quake-event drain safety cap (Phase 3, 2026-07-13): max |spin| fraction
+# one quake event can drain, same convention as the existing
+# LOBE_SPIN_DRAIN_CAP/WALL_SCRUB_CAP per-event caps in params.py — kept as
+# a module-level battle.py constant (not params.py) since it's a safety
+# bound, not a feel dial. Module-level (not a simulate_battle-local) so
+# score_quake.py's self-test can monkey-patch it, matching TIP_SAT_MM_BY_
+# TYPE's precedent above.
+QUAKE_DRAIN_CAP_FRAC = 0.05
 
 
 def load_params(params_path="sim/params.py"):
@@ -208,6 +218,44 @@ class Body:
             self.q, np.array([math.cos(world_angle), math.sin(world_angle), 0.0]))
         a = math.atan2(d_body[1], d_body[0]) % (2.0 * math.pi)
         return int(a / (2.0 * math.pi) * self.n_env) % self.n_env
+
+
+def _quake_salt(body_id, suffix=""):
+    """A per-body (and optionally per-purpose) stable [0,1) salt — MUST use a
+    stable hash (hashlib), NOT Python's builtin hash(), which is process-
+    salted for strings unless PYTHONHASHSEED is fixed. Feeds _quake_phase/
+    _quake_direction below; suffix keeps the trigger-decision salt and the
+    direction salt from being the same value (else direction would always
+    correlate with how close to firing the trigger was, biasing it)."""
+    digest = hashlib.md5((body_id + suffix).encode()).hexdigest()[:8]
+    return (int(digest, 16) % 104729) / 104729.0
+
+
+def _quake_phase(b, t):
+    """Deterministic pseudo-random [0,1) trigger value for the quake bit —
+    a closed-form function of already-reproducible simulation state (b.rot,
+    frame time t, a per-body stable-hash salt), NOT a stateful RNG. Avoids
+    any reseeding fragility against frame_n_sub's already-variable substep
+    count, and trajectory replay determinism (this codebase's hard
+    requirement — score_match.py's crit4) falls out for free since it's
+    just a hash of numbers already in the trajectory. Computed ONCE per
+    emitted DT-frame by the caller (simulate_battle), never per-substep —
+    see the trigger call site's comment for why."""
+    salt = _quake_salt(b.id)
+    x = math.sin(b.rot * 37.13 + t * 61.7 + salt * 977.0) * 43758.5453
+    return x - math.floor(x)
+
+
+def _quake_direction(b, t):
+    """A second, independent deterministic pseudo-random value (different
+    salt AND different frequency multipliers than _quake_phase) mapped to
+    an angle — the lateral "stumble" direction for a triggered hop. Must be
+    independent of _quake_phase's own value, or the stumble direction would
+    correlate with how close to threshold the trigger was."""
+    salt = _quake_salt(b.id, "_dir")
+    x = math.sin(b.rot * 53.87 + t * 41.3 + salt * 613.0) * 12543.789
+    frac = x - math.floor(x)
+    return frac * 2.0 * math.pi
 
 
 def dish_slope(r, params):
@@ -759,6 +807,9 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     K_WALL = _param(params, "K_WALL", 400.0)
     K_SURF_TILT_P = _param(params, "K_SURF_TILT", 0.85)
     LEAN_TOPPLE = _param(params, "LEAN_TOPPLE_RAD", 0.65)
+    K_QUAKE_RATE = _param(params, "K_QUAKE_RATE", 0.03)
+    K_QUAKE_HOP = _param(params, "K_QUAKE_HOP", 220.0)
+    K_QUAKE_DRAIN = _param(params, "K_QUAKE_DRAIN", 2.5)
     SPIN_TOPPLE = params.SPIN_TOPPLE_RPM * 2.0 * math.pi / 60.0
 
     bodies = [Body(s["id"], s["props"], s.get("launch", {}), params,
@@ -858,6 +909,44 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     for istep in range(n_steps + 1):
         active = [b for b in bodies if b.t_birth <= t + 1e-9]
 
+        # Quake bit: deterministic per-frame trigger, computed ONCE here
+        # using this frame's start time t — NOT inside the substep loop
+        # below, whose iteration count (frame_n_sub) varies with spin/
+        # contact state. Evaluating per-substep would let the SAME event
+        # fire multiple times in a high-substep-count frame, or be skipped
+        # if the gate window fell between substeps of a different frame —
+        # a bug the plan's own design pass caught and called out explicitly.
+        # Applied BEFORE emission (not after) so the kicked state is what
+        # actually gets recorded, and quake_event aligns exactly with the
+        # step where it happened — an honest, auditable-from-the-trajectory
+        # record, not a same-step-but-pre-kick snapshot.
+        quake_fired = {}
+        for b in active:
+            if not b.alive or b.tip_type != "quake":
+                continue
+            if _quake_phase(b, t) <= 1.0 - K_QUAKE_RATE:
+                continue
+            spin_frac = abs(b.spin) / max(b.spin_0, 1e-9)
+            vz_hop = K_QUAKE_HOP * spin_frac
+            v_lateral = 0.4 * vz_hop
+            dir_angle = _quake_direction(b, t)
+            # Funded from spin, exactly like the drive channel's alpha_tip
+            # drain and the lobe-strike/bite mechanisms: the injected KE
+            # (vertical + lateral) must be paid for, not manufactured.
+            # Capped per-event (QUAKE_DRAIN_CAP_FRAC) so a body deep into
+            # its life (small |spin|, small spin_frac, but nonzero) can't
+            # have a pathological event drain more than a small fraction
+            # of what spin it has left.
+            ke_injected = 0.5 * b.mass * (vz_hop * vz_hop + v_lateral * v_lateral)
+            dspin = K_QUAKE_DRAIN * ke_injected / (b.I_spin * max(abs(b.spin), 1e-9))
+            dspin = min(dspin, QUAKE_DRAIN_CAP_FRAC * abs(b.spin))
+            b.spin -= math.copysign(dspin, b.spin)
+            b.vz += vz_hop
+            b.vx_imp += v_lateral * math.cos(dir_angle)
+            b.vy_imp += v_lateral * math.sin(dir_angle)
+            b.airborne = True
+            quake_fired[b.id] = True
+
         # emit (lean/lean_az/spin are already synced from the last substep's
         # rigid-body integration — no separate recompute needed)
         for b in active:
@@ -888,6 +977,12 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "z": round(b.z, 4),
                 "vz": round(b.vz, 4),
                 "airborne": b.airborne,
+                # Quake bit event marker (Phase 3, 2026-07-13) — True on
+                # exactly the step where a quake trigger fired this frame
+                # (applied before emission, so this step's vz/spin already
+                # reflect the kick). Older trajectories/non-quake tips
+                # default False.
+                "quake_event": quake_fired.get(b.id, False),
                 "alive": b.alive,
             })
         _stream_flush(force=(istep == n_steps))
@@ -1247,6 +1342,15 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "tip_r_flat_mm": b.tip_r_flat,
                 "tip_r_curv_mm": b.tip_r_curv,
                 "mu_tip": b.mu_tip,
+                # Quake energy-drain gain (Phase 3, 2026-07-13) — mirrors
+                # alpha_tip_coeff's role: scorers rebuild the expected spin
+                # payment for a quake_event step as
+                #   k_quake_drain * ke_injected / (I_spin * |spin_before|)
+                # from ke_injected = 0.5*mass*(vz_hop^2 + v_lateral^2),
+                # itself reconstructable from the emitted vz jump alone.
+                # Emitted for every body (0.0 for non-quake tips, which
+                # never trigger an event so the coefficient is inert).
+                "k_quake_drain": K_QUAKE_DRAIN if b.tip_type == "quake" else 0.0,
                 "t_birth": b.t_birth,
                 "death_t": b.death_t,
                 "death_cause": b.death_cause,

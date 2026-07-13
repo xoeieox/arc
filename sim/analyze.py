@@ -53,12 +53,24 @@ BIT_TIP_MAP = {
     "point": "point", "needle": "point", "sharp": "point", "spike": "point",
     "lowneedle": "point", "freespike": "point",
     "rf": "rubber", "rubberflat": "rubber", "rubber": "rubber",
+    # Quake keyword guesses (added 2026-07-13, Phase 3 of the tip-contact-
+    # realism/vertical-DOF/quake-bit initiative) — pending verification
+    # against real Beyblade-X community naming, not urgent (see MU_TIP_MAP
+    # below for why).
+    "quake": "quake", "vibrate": "quake", "wobble": "quake", "hop": "quake",
 }
 
 # Tip friction by class — derived from the local calibration corpus' 4-tier
 # bit-Mu legend (n=36 cataloged bits), a checked-in derived number, not the
 # data itself. "unknown" gets the mid tier via the geometric fallback below.
-MU_TIP_MAP = {"point": 0.11, "ball": 0.11, "flat": 0.135, "rubber": 0.20}
+# quake defaults to flat's friction — the quake EFFECT (erratic hopping) is
+# driven entirely by battle.py's tip_type=="quake" gated mechanism, not by
+# an unusual raw mu_tip; not yet verified against real Beyblade-X community
+# naming conventions (a pending verification, not a blocker — the mechanism
+# is fully testable via synthetic bit_tip="quake" overrides with zero
+# dependency on any real STL matching this keyword list).
+MU_TIP_MAP = {"point": 0.11, "ball": 0.11, "flat": 0.135, "rubber": 0.20,
+              "quake": 0.135}
 
 # Tip-geometry measurement bands (mm above the bit's lowest point).
 TIP_BAND_FLAT_MM = 0.35   # contact-patch band: flat cap radius
