@@ -1,6 +1,6 @@
 """sim/score_box_stadium.py — rectangular box stadium gate: score battle.py's
 STADIUM_SHAPE="box" against docs/box-stadium-acceptance-criteria.md. Mirrors
-score_wall.py's format: [PASS]/[FAIL] lines, exit 0 iff all 6 criteria pass.
+score_wall.py's format: [PASS]/[FAIL] lines, exit 0 iff all 7 criteria pass.
 
 The failure this exists to prevent: the stadium was hardcoded circular (every
 wall computation reduced position to a scalar radius + radial normal), so a
@@ -141,6 +141,41 @@ def crit4_noop_inside(props, params):
             "max_r": max_r, "strikes": strikes}
 
 
+def crit7_corner_normal_smooth(params):
+    """A body wedged in a box corner gets a smoothly-varying wall normal
+    (Euclidean distance from the corner point, angled diagonally away from
+    it) as it moves through the corner region, not a discontinuous flip
+    between pure-X and pure-Y — the corner-trap bug this criterion exists
+    to catch (direct owner playtest report, 2026-07-13, high-recoil blade
+    testing): a top wedged near the dx==dy line oscillated between two
+    single-axis bounces every substep (whichever penetration was
+    marginally larger that instant) instead of ever getting pushed out
+    along the actual diagonal, bleeding energy to alternating strikes
+    without escaping.
+
+    Self-test built in: sweep a body's position across the dx==dy
+    crossing, entirely within the corner region (both dx,dy stay positive
+    throughout), and assert no single step changes the normal's angle by
+    more than a few degrees, and the crossing point itself reads a clean
+    45deg diagonal. The OLD single-axis-pick logic would jump the normal
+    from 90deg to 0deg in a single step exactly at that crossing — this
+    criterion would have failed loudly against it."""
+    p = box_params(params)
+    HX, HY = p.BOX_HALF_X_MM, p.BOX_HALF_Y_MM
+    body = types.SimpleNamespace()
+    angles = []
+    for i in range(41):
+        t = i / 40.0
+        body.x = HX + 3.0 + t * 10.0
+        body.y = HY + 13.0 - t * 10.0
+        _, ex, ey, _, _ = battle.wall_probe(body, p)
+        angles.append(math.degrees(math.atan2(ey, ex)))
+    worst_jump = max(abs(angles[i + 1] - angles[i]) for i in range(len(angles) - 1))
+    mid_angle = angles[20]
+    passed = worst_jump < 10.0 and abs(mid_angle - 45.0) < 1.0
+    return {"pass": passed, "worst_jump_deg": worst_jump, "mid_angle_deg": mid_angle}
+
+
 def crit5_bowl_regression(params_path, skip=False):
     """Bowl-shape gates that touch the generalized wall/dish code are still
     green (the box addition didn't perturb circular-shape physics)."""
@@ -224,8 +259,9 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
     r4 = crit4_noop_inside(props, params)
     r5 = crit5_bowl_regression(params_path, skip=skip_umbrella)
     r6 = crit6_match_guard(props_path, props_b_path, params_path)
+    r7 = crit7_corner_normal_smooth(params)
 
-    results = [r1, r2, r3, r4, r5, r6]
+    results = [r1, r2, r3, r4, r5, r6, r7]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 56
@@ -246,10 +282,12 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
         print(f"{tag(r4)} 4. No-op inside box    ({r4.get('why')})")
     print(f"{tag(r5)} 5. Bowl regression      {r5.get('detail', r5.get('why'))}")
     print(f"{tag(r6)} 6. Match-mode guard     {r6.get('error', r6.get('why'))}")
+    print(f"{tag(r7)} 7. Corner normal smooth worst_jump={r7['worst_jump_deg']:.2f}deg "
+          f"mid_angle={r7['mid_angle_deg']:.1f}deg (need <10deg jump, ~45deg mid)")
     print("━" * w)
-    verdict = "PASS" if n_pass == 6 else f"{n_pass}/6 PASS"
+    verdict = "PASS" if n_pass == len(results) else f"{n_pass}/{len(results)} PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 6
+    return n_pass == len(results)
 
 
 def main():

@@ -26,6 +26,7 @@ import sys
 import os
 import json
 import math
+import types
 import argparse
 
 PARK_SPEED_DEFAULT = 30.0   # mm/s: below this a top is "not really going anywhere"
@@ -87,6 +88,47 @@ def _effective_geometry(arena):
         r_bowl = min(hx, hy)
         return r_bowl, r_bowl + margin
     return arena.get("R_bowl_mm", 80.0), arena.get("R_out_mm", 110.0)
+
+
+def mech_energy(step, body_meta, arena, params_g=9806.65):
+    """Total mechanical energy (rotational + translational + gravitational
+    PE on the dish surface) for one trajectory step — the shared ground
+    truth used by every energy-honesty gate (score_stadium.py, score_solo.py,
+    and any future score_*.py that needs one), so there's exactly one place
+    that knows the rigid-body engine's KE formula instead of each gate
+    re-deriving it independently (the old scalar-spin formula was
+    reimplemented 2-3 times across gates before this consolidation).
+
+    Rotational KE uses the full principal-moment triple (body_meta["I_diag"])
+    and both angular-velocity components the trajectory carries — "spin"
+    (the body-frame Z/nominal-spin-axis component) plus "wx"/"wy" (the
+    transverse/nutation components) — instead of the old 0.5*I_spin*spin^2,
+    which silently dropped all nutation kinetic energy. Falls back to the
+    old scalar approximation for older trajectories that only carry "spin"
+    (e.g. hermetic gate fixtures built by hand) so this stays a drop-in
+    replacement rather than a hard schema requirement."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import battle
+    r = math.hypot(step["x"], step["y"])
+    fake = types.SimpleNamespace(
+        R_BOWL_MM=arena.get("R_bowl_mm", 80.0),
+        BOWL_WALL_SLOPE=arena.get("bowl_wall_slope", 0.9),
+        BOWL_PROFILE_EXP=arena.get("bowl_profile_exp", 3.0),
+        WALL_LEDGE_SLOPE=arena.get("wall_ledge_slope", 0.15),
+        STADIUM_SHAPE=arena.get("shape", "bowl"))
+    z = battle.dish_height(r, fake)
+    m = body_meta["total_mass_g"]
+
+    I_diag = body_meta.get("I_diag")
+    wx, wy = step.get("wx", 0.0), step.get("wy", 0.0)
+    if I_diag is not None:
+        I1, I2, I3 = I_diag
+        rot_ke = 0.5 * (I1 * wx * wx + I2 * wy * wy + I3 * step["spin"] ** 2)
+    else:
+        rot_ke = 0.5 * body_meta["I_spin"] * step["spin"] ** 2
+
+    trans_ke = 0.5 * m * (step["vx"] ** 2 + step["vy"] ** 2)
+    return rot_ke + trans_ke + m * params_g * z
 
 
 def analyze_body(body_id, steps, arena, dt, park_speed):

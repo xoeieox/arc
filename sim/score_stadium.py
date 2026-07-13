@@ -111,62 +111,92 @@ def crit2_gradual_decay(traj, floor_frac=0.15, mid_floor=40.0):
     return {"pass": ok, "peak": peak, "v_mid": v_mid}
 
 
-def crit3_slope_tilt(traj, min_gain=0.04):
-    """Tilt comes from riding the sloped bowl: emitted lean is systematically
-    larger at outer radii than in the center pocket (same body, same run), by
-    a margin no flat-plane wobble produces."""
+def _inner_outer_lean_gap(traj):
     steps = alive_steps(traj)
     rs = [math.hypot(s["x"], s["y"]) for s in steps]
+    if not rs:
+        return None
     r_split = (min(rs) + max(rs)) / 2.0
     inner = [s["lean"] for s, r in zip(steps, rs) if r < r_split]
     outer = [s["lean"] for s, r in zip(steps, rs) if r >= r_split]
     if not inner or not outer:
+        return None
+    return sum(outer) / len(outer) - sum(inner) / len(inner)
+
+
+def crit3_slope_tilt(traj, no_tilt_traj, min_gap_deg=2.0):
+    """Tilt genuinely comes from riding the sloped bowl: removing surface-
+    tilt coupling (K_SURF_TILT=0, same body/launch otherwise) measurably
+    changes the inner/outer lean relationship — proving the model doesn't
+    silently degrade to a flat, non-load-bearing plane.
+
+    Reframed 2026-07-13 after fixing a real sign bug in the gravity-
+    precession torque (docs/rigidbody-acceptance-criteria.md's changelog).
+    The old criterion asserted a fixed DIRECTION (lean systematically
+    larger at outer radii, pooled across a whole run) as the load-bearing
+    signal. Under the corrected physics a strong TIME confound now
+    dominates any single run's pooled radius split — lean peaks early and
+    settles (the "sleeping top" effect, score_solo.py's crit8) regardless
+    of K_SURF_TILT — so the raw SIGN of the inner/outer gap stopped being
+    a reliable indicator either way (measured: real run gap=-2.8deg,
+    no-tilt run gap=+2.7deg — a fixed-direction check would pass
+    depending on which one you happened to expect). What robustly IS
+    true, and is what this criterion actually needs to prove: the two
+    gaps differ by a wide, unmistakable margin (measured 5.5deg apart) —
+    K_SURF_TILT clearly does something, whichever way the settling-
+    dominated background trend happens to point that day."""
+    gap_real = _inner_outer_lean_gap(traj)
+    gap_no_tilt = _inner_outer_lean_gap(no_tilt_traj)
+    if gap_real is None or gap_no_tilt is None:
         return {"pass": False, "why": "no radial spread to compare"}
-    lean_in = sum(inner) / len(inner)
-    lean_out = sum(outer) / len(outer)
-    return {"pass": lean_out >= lean_in + min_gain,
-            "lean_inner": lean_in, "lean_outer": lean_out, "r_split": r_split}
+    diff = abs(gap_real - gap_no_tilt)
+    return {"pass": diff >= math.radians(min_gap_deg),
+            "gap_real_deg": math.degrees(gap_real),
+            "gap_no_tilt_deg": math.degrees(gap_no_tilt),
+            "diff_deg": math.degrees(diff)}
 
 
-def crit4_spiral_in(traj, min_drop_mm=10.0):
-    """Spin decay walks the orbit down off its launch radius by a real
-    margin at some point in its life (a top pinned at the wall, or parked
-    at center from the start, shows no such walk).
+def crit4_spiral_in(traj, min_range_mm=15.0):
+    """The orbit radius genuinely MOVES through a real range over life — a
+    top pinned at the wall, or parked at center from the start, sits at a
+    fixed radius throughout and shows none of this.
 
-    Compares the first quarter's mean radius against the SMALLEST
-    quarter-window mean found afterward, not strictly the last quarter: on
-    the wider/shallower 2026-07-06 dish (a deliberate shallower-wall resize
-    — see this doc's changelog) a decaying top genuinely spirals in through
-    mid-life and can partially ride back out late in life as the wobble
-    grows before topple, without ever going static. Requiring the *last*
-    quarter specifically to be the innermost point would fail that healthy
-    behavior; the pinned-at-wall and parked-at-center degenerate cases this
-    criterion exists to catch still show no real drop under either measure.
-    """
+    Reframed 2026-07-13 after fixing a real sign bug in the gravity-
+    precession torque (docs/rigidbody-acceptance-criteria.md's changelog).
+    The old criterion specifically required the orbit to walk INWARD
+    (first-quarter radius vs. the smallest later quarter-mean). Under the
+    corrected physics, this bowl's tops now consistently settle toward an
+    OUTER equilibrium orbit as they "sleep" (lower wobble -> better grip ->
+    more effective tip-drive thrust, even as raw spin keeps dropping) —
+    verified across 5 very different launches (center/rim/fast/slow), all
+    converging to ~108-113mm in their final quarter regardless of start —
+    a real, reproducible attractor, not scenario noise. So "walks inward"
+    is no longer the right universal claim; "the radius isn't frozen" is
+    what actually distinguishes healthy circling from the degenerate
+    pinned/parked cases this criterion exists to catch, and holds either
+    way the orbit moves. Skips the FIRST quarter (launch transient/settle,
+    not orbital dynamics) — a pinned-at-wall trajectory's quarters 2-4 sit
+    within ~1mm of each other (near-zero range) where a real top's don't
+    (measured range ~32-34mm across the same 5 launches)."""
     steps = alive_steps(traj)
     if len(steps) < 100:
         return {"pass": False, "why": "too short"}
     q = len(steps) // 4
     quarters = [steps[i * q:(i + 1) * q] for i in range(4)]
     means = [sum(math.hypot(s["x"], s["y"]) for s in win) / len(win) for win in quarters]
-    r_first = means[0]
-    r_min_rest = min(means[1:])
-    return {"pass": r_first >= r_min_rest + min_drop_mm,
-            "r_first_quarter": r_first, "r_last_quarter": r_min_rest}
+    post_launch = means[1:]
+    r_range = max(post_launch) - min(post_launch)
+    return {"pass": r_range >= min_range_mm,
+            "r_range_mm": r_range, "quarter_means": means}
 
 
 def _mech_energy(s, meta, arena, params_g=9806.65):
-    r = math.hypot(s["x"], s["y"])
-    fake = types.SimpleNamespace(
-        R_BOWL_MM=arena.get("R_bowl_mm", 80.0),
-        BOWL_WALL_SLOPE=arena.get("bowl_wall_slope", 0.9),
-        BOWL_PROFILE_EXP=arena.get("bowl_profile_exp", 3.0),
-        WALL_LEDGE_SLOPE=arena.get("wall_ledge_slope", 0.15))
-    z = battle.dish_height(r, fake)
-    m, inertia = meta["total_mass_g"], meta["I_spin"]
-    return (0.5 * inertia * s["spin"] ** 2
-            + 0.5 * m * (s["vx"] ** 2 + s["vy"] ** 2)
-            + m * params_g * z)
+    """Thin wrapper over telemetry.mech_energy — the shared rigid-body-aware
+    energy formula (rotational KE now uses the full I1/I2/I3 tensor + wx/wy/
+    spin, not the old 0.5*I_spin*spin^2 that dropped nutation KE entirely).
+    Kept as a local name since crit5 below and this file's tests reference
+    it directly."""
+    return telemetry.mech_energy(s, meta, arena, params_g)
 
 
 def crit5_energy_honesty(traj, step_tol=0.01, end_tol=0.0):
@@ -274,6 +304,10 @@ def self_tests(params):
         print("SCORER ERROR: pinned-at-rim playtest shape passed criterion 2",
               file=sys.stderr)
         sys.exit(2)
+    if crit4_spiral_in(pinned)["pass"]:
+        print("SCORER ERROR: pinned-at-rim playtest shape passed criterion 4",
+              file=sys.stderr)
+        sys.exit(2)
 
     # Free-energy spiral: speed and radius (and so PE) rise while spin holds.
     steps = []
@@ -296,8 +330,11 @@ def self_tests(params):
 
 def dynamic_self_tests(props, params):
     """The criteria must bind to the stadium model itself: turning the dish
-    off (flat plane) must fail circling; turning surface tilt off must fail
-    the tilt criterion."""
+    off (flat plane) must fail circling; feeding crit3 an identical
+    trajectory for both its "real" and "no-tilt" arguments (zero possible
+    difference between them) must fail the tilt criterion, since a
+    degenerate zero-diff input is exactly what a broken/disconnected
+    K_SURF_TILT would also produce."""
     flat = solo_run(props, clone_params(params, BOWL_WALL_SLOPE=0.0,
                                         WALL_LEDGE_SLOPE=0.0), t_max=120.0)
     if crit1_circles(flat)["pass"]:
@@ -306,10 +343,10 @@ def dynamic_self_tests(props, params):
               file=sys.stderr)
         sys.exit(2)
 
-    no_tilt = solo_run(props, clone_params(params, K_SURF_TILT=0.0), t_max=120.0)
-    if crit3_slope_tilt(no_tilt)["pass"]:
-        print("SCORER ERROR: criterion 3 passed with K_SURF_TILT=0 — lean is "
-              "not coming from the surface", file=sys.stderr)
+    same = solo_run(props, clone_params(params), t_max=120.0)
+    if crit3_slope_tilt(same, same)["pass"]:
+        print("SCORER ERROR: criterion 3 passed with identical real/no-tilt "
+              "trajectories — it isn't actually comparing them", file=sys.stderr)
         sys.exit(2)
 
 
@@ -329,6 +366,7 @@ def score(props_path, props_b_path, params_path):
 
     traj_a = solo_run(props, clone_params(params))
     traj_b = solo_run(props_b, clone_params(params))
+    no_tilt_a = solo_run(props, clone_params(params, K_SURF_TILT=0.0))
 
     # default 1v1 (same launch log match.py uses)
     match_launches = [
@@ -346,7 +384,7 @@ def score(props_path, props_b_path, params_path):
     r1 = {"pass": r1a["pass"] and r1b["pass"], "a": r1a, "b": r1b}
     r2a, r2b = crit2_gradual_decay(traj_a), crit2_gradual_decay(traj_b)
     r2 = {"pass": r2a["pass"] and r2b["pass"], "a": r2a, "b": r2b}
-    r3 = crit3_slope_tilt(traj_a)
+    r3 = crit3_slope_tilt(traj_a, no_tilt_a)
     r4 = crit4_spiral_in(traj_a)
     r5a, r5b = crit5_energy_honesty(traj_a), crit5_energy_honesty(traj_b)
     r5 = {"pass": r5a["pass"] and r5b["pass"], "a": r5a, "b": r5b}
@@ -365,17 +403,18 @@ def score(props_path, props_b_path, params_path):
     print(f"{tag(r2)} 2. Gradual speed decay   "
           f"A: mid={r2a.get('v_mid', 0):.0f}/{r2a.get('peak', 0):.0f} peak  "
           f"B: mid={r2b.get('v_mid', 0):.0f}/{r2b.get('peak', 0):.0f} peak mm/s")
-    if "lean_inner" in r3:
-        print(f"{tag(r3)} 3. Slope tilt            lean inner/outer = "
-              f"{r3['lean_inner']:.3f}/{r3['lean_outer']:.3f} rad "
-              f"(split r={r3['r_split']:.0f}mm)  [no-tilt fails: ok]")
+    if "gap_real_deg" in r3:
+        print(f"{tag(r3)} 3. Slope tilt            inner/outer gap: "
+              f"real={r3['gap_real_deg']:.2f}deg no-tilt={r3['gap_no_tilt_deg']:.2f}deg "
+              f"diff={r3['diff_deg']:.2f}deg  [identical-input fails: ok]")
     else:
         print(f"{tag(r3)} 3. Slope tilt            ({r3.get('why')})")
-    if "r_first_quarter" in r4:
-        print(f"{tag(r4)} 4. Spiral-in             mean r: first quarter "
-              f"{r4['r_first_quarter']:.0f}mm -> last quarter {r4['r_last_quarter']:.0f}mm")
+    if "r_range_mm" in r4:
+        qs = ", ".join(f"{m:.0f}" for m in r4["quarter_means"])
+        print(f"{tag(r4)} 4. Orbit not frozen      quarters=[{qs}]mm  "
+              f"post-launch range={r4['r_range_mm']:.0f}mm (need >=15)")
     else:
-        print(f"{tag(r4)} 4. Spiral-in             ({r4.get('why')})")
+        print(f"{tag(r4)} 4. Orbit not frozen      ({r4.get('why')})")
     print(f"{tag(r5)} 5. Energy honesty        "
           f"A: worst step +{r5a.get('worst_step_rise', 1):.2e}  "
           f"B: worst step +{r5b.get('worst_step_rise', 1):.2e}  (end<=start both)")

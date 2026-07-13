@@ -33,9 +33,41 @@ import time
 import argparse
 import importlib.util
 
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rigidbody as rb
+
 I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
 MASS_REF_G = 44.6     # PagodaCalm reference mass (g)
 STREAM_INTERVAL_S = 1.0  # min wall-clock seconds between stream_path flushes
+
+# Per-tip-type drive-saturation offset (see a_tip_of's caller in
+# simulate_battle): a code-level constant, deliberately NOT a params.py/
+# tuning-surface scalar (score_tuning.py's catalog only accepts (int,
+# float, str) constants; a dict is a design choice, not a continuous
+# dial). Point/ball share the SAME mu_tip (0.11, analyze.py's MU_TIP_MAP)
+# but should behave differently: a ball's rounded contact patch rides more
+# forgivingly under lean than a point's near-singular one, even at similar
+# native a_tip. flat/rubber/unknown fall back to the global TIP_SAT_MM
+# (unaffected by this dict at all).
+#
+# sat = a_tip/(a_tip+SAT_MM) is a HALF-SATURATION curve: a LARGER SAT_MM
+# makes any given a_tip look SMALLER relative to it, so sat stays LOW —
+# i.e. a bigger SAT_MM number SUPPRESSES drive, it doesn't relax it. (Easy
+# to get backwards — verified numerically before landing: at a_tip=0.4mm,
+# SAT_MM=6.0 gives sat=0.012 vs the SAT_MM=2.0 default's sat=0.057, a real
+# suppression; SAT_MM=0.6 would have given sat=0.231, the WRONG direction.)
+TIP_SAT_MM_BY_TYPE = {
+    "point": 6.0,  # needle/spike/sharp: a MUCH larger half-saturation than
+                   # the 2.0 default keeps its tiny native a_tip (~0.4mm)
+                   # far below the curve's knee — combined with
+                   # TIP_SAT_EXP below, this is what makes a true point
+                   # tip mostly anchor instead of skating sideways
+    "ball": 1.0,   # smaller than default: a ball's rounded, more-forgiving
+                   # patch saturates EASIER at a given a_tip — same
+                   # mu_tip as point, distinctly more mobile feel
+}
 
 
 def load_params(params_path="sim/params.py"):
@@ -57,6 +89,13 @@ class Body:
         self.I_spin = float(props.get("I_spin", I_SPIN_REF))
         self.i_f = self.I_spin / I_SPIN_REF
         self.com_hr = float(props.get("com_height_ratio", 0.25))
+        # Full principal-inertia triple (ascending) for the rigid-body engine.
+        # Fallback ratios for props dicts predating the Phase-0 tensor export
+        # (synthetic/hermetic test fixtures) — near-axisymmetric, in the same
+        # ballpark as the real Tier-0 references' measured I_mid/I_spin ratio.
+        I_mid = float(props.get("I_mid") or self.I_spin * 0.6)
+        I_tilt = float(props.get("I_tilt") or self.I_spin * 0.55)
+        self.I_diag = (I_tilt, I_mid, self.I_spin)
         # Per-body drag: friction torque ~ mass, deceleration ~ torque/I_spin,
         # so relative spin decay scales with (m/I) — geometry-derived stamina
         # (heavy high-I attackers genuinely outlast light tops), never authored.
@@ -74,6 +113,15 @@ class Body:
                             or _param(params, "MU_TIP_DEFAULT", 0.135))
         self.tip_bite = float(props.get("tip_bite")
                               or _param(params, "TIP_BITE_DEFAULT", 0.3))
+        # Bit-tip TYPE (point/flat/ball/rubber/quake/unknown) — previously
+        # measured by analyze.py and computed all the way through to
+        # props["bit_tip"], but never actually read here: only the derived
+        # mu_tip scalar reached the physics, so e.g. point and ball (same
+        # mu_tip=0.11) were numerically indistinguishable beyond whatever
+        # their raw tip_r_flat/tip_r_curv happened to be. Feeds the
+        # per-type drive-saturation offset below (TIP_SAT_MM_BY_TYPE) and
+        # the quake-bit gate.
+        self.tip_type = str(props.get("bit_tip") or "unknown")
         self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
         self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
         self.vx_grv = 0.0   # stadium channel: gravity-slope pull on the dish
@@ -96,28 +144,57 @@ class Body:
         self.spin = spin_rpm * 2.0 * math.pi / 60.0 * float(launch.get("spin_dir", 1.0))
         self.spin_0 = abs(self.spin) if abs(self.spin) > 0 else 1.0
         self.rot = float(launch.get("rot", 0.0))
-        self.wobble_phase = float(launch.get("wobble_phase", 0.0))
-        self.wobble_phase_accum = self.wobble_phase
         self.t_birth = float(launch.get("t", 0.0))
         self.alive = True
         self.death_t = None
         self.death_cause = None
+        # Rigid-body rotational state — replaces the old wobble-phase
+        # oscillator entirely. q: body->world orientation quaternion, seeded
+        # upright (analyze.py's assembly convention already aligns the max-
+        # moment/spin axis close to +Z). omega_body: angular velocity in the
+        # BODY (principal-inertia) frame, seeded as pure spin about the
+        # nominal axis, matching self.spin's initial value. b.lean/b.lean_az/
+        # b.spin below are kept as DERIVED mirrors of (q, omega_body),
+        # resynced every substep by _sync_derived_pose() — NOT a temporary
+        # shim slated for removal: gear-mesh spin-steal, lobe-drain, and
+        # wall-scrub all legitimately model their effect as a direct
+        # Z-axis (spin) angular-momentum adjustment (a real, hand-tuned
+        # mechanism in its own right, not an approximation of something
+        # more correct), and the substep loop's write-back
+        # (`b.omega_body[2] = b.spin`, right before each rotational
+        # integration) folds those writes back into the authoritative state
+        # with no loss. Collision and wall contact ALSO apply genuine
+        # transverse (off-axis) torque directly to omega_body — see
+        # _resolve_contact and the wall-strike block — so this is a stable,
+        # permanent split (Z-axis: scalar convenience API; transverse:
+        # vector API), not a staging area for a future full cutover.
+        self.q = np.array([1.0, 0.0, 0.0, 0.0])
+        self.omega_body = np.array([0.0, 0.0, self.spin])
         self.lean = 0.0
         self.lean_az = 0.0
-        self.wobble_amp = None
 
     def r_at(self, world_angle):
-        """Contact radius toward a world-frame direction, given current rotation."""
-        a = (world_angle - self.rot) % (2.0 * math.pi)
-        i = int(a / (2.0 * math.pi) * self.n_env) % self.n_env
+        """Contact radius toward a world-frame direction: project the query
+        direction into the body's own principal-inertia frame via the
+        current orientation quaternion, so the lookup accounts for both spin
+        phase AND lean (a lopsided contour tilts along with the body) —
+        generalizes the old rot-only lookup, which implicitly assumed
+        lean=0 for contact-geometry purposes even though lean was already
+        nonzero elsewhere."""
+        i = self._contour_bin(world_angle)
         return self.r_env[i]
 
     def slope_at(self, world_angle):
         """d(r)/d(theta) at the contact angle (central difference, body frame)."""
-        a = (world_angle - self.rot) % (2.0 * math.pi)
-        i = int(a / (2.0 * math.pi) * self.n_env) % self.n_env
+        i = self._contour_bin(world_angle)
         dtheta = 2.0 * math.pi / self.n_env
         return (self.r_env[(i + 1) % self.n_env] - self.r_env[(i - 1) % self.n_env]) / (2.0 * dtheta)
+
+    def _contour_bin(self, world_angle):
+        d_body = rb.quat_rotate_vector_inv(
+            self.q, np.array([math.cos(world_angle), math.sin(world_angle), 0.0]))
+        a = math.atan2(d_body[1], d_body[0]) % (2.0 * math.pi)
+        return int(a / (2.0 * math.pi) * self.n_env) % self.n_env
 
 
 def dish_slope(r, params):
@@ -185,7 +262,26 @@ def wall_probe(b, params):
         HX = _param(params, "BOX_HALF_X_MM", 260.0)
         HY = _param(params, "BOX_HALF_Y_MM", 170.0)
         dx, dy = abs(b.x) - HX, abs(b.y) - HY
-        if dx >= dy:
+        if dx > 0.0 and dy > 0.0:
+            # Corner region: past BOTH walls at once. Treat it like a
+            # rounded corner post — Euclidean distance from the corner
+            # point, normal pointing diagonally away from it — instead of
+            # picking one axis. A hard single-axis pick here (the old
+            # dx>=dy branch below) made a top wedged in a corner oscillate
+            # between X-only and Y-only micro-strikes each substep
+            # (whichever of dx/dy was marginally larger that instant),
+            # never accumulating a clean escape impulse: it just sat there
+            # bleeding energy to alternating bounces instead of recoiling
+            # out along the diagonal a real corner would push it.
+            cx = math.copysign(HX, b.x) if b.x != 0.0 else HX
+            cy = math.copysign(HY, b.y) if b.y != 0.0 else HY
+            ex_raw, ey_raw = b.x - cx, b.y - cy
+            depth = math.hypot(ex_raw, ey_raw)
+            if depth > 1e-9:
+                e_x, e_y = ex_raw / depth, ey_raw / depth
+            else:
+                e_x, e_y = 1.0, 0.0
+        elif dx >= dy:
             e_x = math.copysign(1.0, b.x) if b.x != 0.0 else 1.0
             e_y, depth = 0.0, dx
         else:
@@ -208,10 +304,12 @@ def contact_tilt_factor(b, r, params):
     surface normal (contact patch loaded evenly, full grip/bite); falls
     toward 0 as lean diverges from the normal (the patch unloads on one
     side and the tip skates instead of digging in). Replaces the old
-    constant-normal-force (m*g always) assumption. Uses the SAME
-    K_SURF_TILT-scaled reference angle _update_lean composes into b.lean
-    (not the raw dish slope) so this stays consistent with — and gated by
-    — the same surface-alignment assumption; using the raw slope here would
+    constant-normal-force (m*g always) assumption. b.lean is now the real
+    orientation angle from the rigid-body engine (see _rotational_torque),
+    not a composed wobble+tilt heuristic — this still compares it against
+    the SAME K_SURF_TILT-scaled slope reference angle (not the raw dish
+    slope) so a top genuinely misaligned with the local surface loses grip;
+    using the raw slope here would
     leak a radius-correlated signal into spin/drive even when K_SURF_TILT=0."""
     tilt_ref = _param(params, "K_SURF_TILT", 0.85) * math.atan(dish_slope(r, params))
     theta_c = abs(b.lean - tilt_ref)
@@ -225,44 +323,157 @@ def normal_force(b, r, params):
     return b.mass * G * contact_tilt_factor(b, r, params)
 
 
-def _update_lean(b, params, dt=None):
-    """Wobble composed with slope tilt: a top riding the dish partially
-    aligns its axis with the local surface normal (tilted toward the
-    center), scaled by K_SURF_TILT — the render's 'tilt because the bit
-    rides a sloped bowl'. The wobble oscillation leans outward, the slope
-    term inward; the emitted lean is their vector sum on the radial axis.
-    b.lean feeds the tip contact lever a_tip and the grip factor above, so
-    slope tilt also (correctly) costs spin through the Coulomb drain.
+def _sync_derived_pose(b):
+    """Recompute the scalar convenience mirrors (lean, lean_az, spin) from
+    the real rotational state (q, omega_body) — called once per substep
+    after the rigid-body integration below. Collision/wall/drive code reads
+    these directly, and (for spin only) writes them back via the Z-axis
+    angular-momentum mechanisms (spin-steal, lobe-drain, wall-scrub) that
+    are a permanent part of the design, not a migration in progress — see
+    Body.__init__'s docstring. JSON emission also emits these fields
+    (additively, alongside q/omega_body) until Phase 2's Godot cutover
+    switches the renderer from scalar lean/spin to consuming the
+    orientation quaternion directly."""
+    axis_world = rb.quat_rotate_vector(b.q, np.array([0.0, 0.0, 1.0]))
+    b.lean = math.acos(max(-1.0, min(1.0, axis_world[2])))
+    ax, ay = axis_world[0], axis_world[1]
+    b.lean_az = math.atan2(ay, ax) if math.hypot(ax, ay) > 1e-9 else 0.0
+    b.spin = float(b.omega_body[2])
 
-    Unlike simulate.py's frozen Unit-1 wobble (a fixed WOBBLE_FREQ_HZ
-    ticking against wall-clock time regardless of spin), the oscillation
-    rate here is derived from the body's own spin state via an accumulated
-    phase (wobble_phase_accum): a fast top rocks faster, a dying top
-    settles into a slow, readable wobble instead of ticking at a constant
-    rate the whole time. Pass dt to advance the accumulator (per-substep
-    calls); omit it to just re-read the current lean for emit/logging
-    without advancing time."""
-    K_WOBBLE = params.K_WOBBLE
-    LEAN_0_RAD = params.LEAN_0_RAD
-    FREQ_BASE = _param(params, "WOBBLE_FREQ_BASE_HZ", 1.8)
-    K_FREQ_SPIN = _param(params, "K_WOBBLE_FREQ_SPIN", 0.0)
 
-    r = math.hypot(b.x, b.y)
-    spin_abs = abs(b.spin)
+def _contact_point_body(q, b, params):
+    """Body-frame vector from COM to the tip's ground-contact point, derived
+    from orientation + tip geometry — generalizes a_tip_of()'s scalar lever
+    arm to a full 3D point for torque calculation. Not a mesh-collision
+    solve: single contact point, tip-only (matches a_tip_of's existing flat/
+    curved-tip model), so a topple still just terminates the trajectory
+    rather than modeling multi-point post-topple tumbling.
 
-    wobble_amp = LEAN_0_RAD + K_WOBBLE * max(0.0, 1.0 - spin_abs / b.spin_0) ** 2
-    wobble_hz = FREQ_BASE + K_FREQ_SPIN * spin_abs
-    if dt is not None:
-        b.wobble_phase_accum += 2.0 * math.pi * wobble_hz * dt
-    wob = wobble_amp * abs(math.sin(b.wobble_phase_accum))
-    b.wobble_amp = wobble_amp
+    q is a scalar (w,x,y,z) tuple and the return is a scalar (x,y,z) tuple,
+    not numpy — this is called up to 4x per RK4 substep (via
+    _rotational_torque below), tens of thousands of times per battle, and
+    numpy's per-call dispatch overhead dominates at this array size (see
+    rigidbody.py's scalar rotation-only fast path, which this uses).
 
-    tilt = _param(params, "K_SURF_TILT", 0.85) * math.atan(dish_slope(r, params))
-    net = wob - tilt   # radial axis: + leans outward, - leans inward
-    b.lean = abs(net)
-    az_out = math.atan2(b.y, b.x) if r > 1e-9 else 0.0
-    b.lean_az = az_out if net >= 0.0 else (az_out + math.pi) % (2.0 * math.pi)
-    return az_out
+    down_body/axis_world below are algebraically reduced from the general
+    rb.quat_rotate_vector[_inv]_s(q, (0,0,+-1)) — only phi (from
+    down_body's x,y) and lean (from axis_world's z alone) are ever read, so
+    the unused third/other components are never computed. Same formulas as
+    the general rotate functions, just with the zero terms from rotating a
+    pure-Z unit vector dropped algebraically, not approximated."""
+    w, x, y, z = q
+    down_x = 2.0 * (y * w - x * z)
+    down_y = -2.0 * (y * z + x * w)
+    dxy_norm = math.hypot(down_x, down_y)
+    phi = math.atan2(down_y, down_x) if dxy_norm > 1e-9 else 0.0
+    axis_world_z = 1.0 - 2.0 * (x * x + y * y)
+    lean = math.acos(max(-1.0, min(1.0, axis_world_z)))
+    a_tip = min(b.tip_r_flat, b.tip_r_curv * math.sin(lean + params.LEAN_0_RAD))
+    h_tip = max(b.com_hr * b.r_max, 1e-6)
+    return (a_tip * math.cos(phi), a_tip * math.sin(phi), -h_tip)
+
+
+def _rotational_torque(q, omega_body, b, params, grip):
+    """Gravity-pivot + Coulomb contact-friction + aerodynamic drag torque,
+    body frame — replaces the old three-way split (K_DRAG-style quadratic
+    drag + Coulomb tip torque alpha_tip + the K_WOBBLE amplitude/frequency
+    wobble oscillator) with physically-grounded mechanisms. Run through
+    Euler's equations by the caller, gravity torque alone produces genuine
+    precession AND nutation with no separate oscillator; contact friction
+    damps nutation (the "sleep" transition) the way real contact friction
+    does. `grip` is the tilt-alignment factor already computed in step 0
+    (contact_tilt_factor) — shared so a top fighting the slope loses
+    traction here too, not just in the drive terms. Takes q/omega_body as
+    explicit arguments (not read off `b`) so RK4's intermediate stages get
+    correctly-updated torques, not just the value from the start of the
+    substep.
+
+    Contact friction's lever arm for SPIN-axis decay is just a_tip (a few
+    mm — the tip's own contact-patch radius), not the much larger COM-to-
+    tip height that dominates the gravity/precession torque: a horizontal
+    friction force at a contact point offset mostly VERTICALLY from the COM
+    produces torque mainly about the HORIZONTAL axes (precession/nutation),
+    barely the spin axis. Measured directly: with tip friction as the only
+    drain, a launched top's spin barely decayed over 300s. Real tops lose
+    spin to aerodynamic drag as much as tip friction — reintroduce it as an
+    actual torque (not the old scalar dspin/dt term) opposing the full
+    angular velocity vector, reusing K_DRAG (Unit-1's analytically-derived
+    drag constant) and the existing per-body k_drag_scale normalization.
+
+    q/omega_body are scalar (w,x,y,z)/(x,y,z) tuples and the return is a
+    scalar tuple, not numpy — see _contact_point_body's docstring for why
+    (this function is what's actually called up to 4x per RK4 substep)."""
+    G = _param(params, "G_MM_S2", 9806.65)
+    LAMBDA = _param(params, "LAMBDA_REG_MM_S", 5.0)
+
+    r_contact_body = _contact_point_body(q, b, params)
+
+    # Shared rotation-matrix terms, computed ONCE for this q and reused
+    # below for every rotate call in this function (4 of them: Fg_body,
+    # omega_world, r_contact_world, F_friction_body) — rb.quat_rotate_
+    # vector[_inv]_s would otherwise each independently recompute the same
+    # 9 products from scratch. This function runs up to 4x per RK4
+    # substep, tens of thousands of times per battle, so the redundant
+    # recomputation is real, measured cost (see rigidbody.py's scalar-path
+    # docstring for the same class of optimization). r00..r22 is R(q),
+    # body->world (R @ v_body = v_world); its transpose (swap ij<->ji) is
+    # world->body, used for the one inverse rotation below.
+    w, x, y, z = q
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    r00, r01, r02 = 1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)
+    r10, r11, r12 = 2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)
+    r20, r21, r22 = 2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)
+
+    def rot_fwd(v):
+        return (r00 * v[0] + r01 * v[1] + r02 * v[2],
+                r10 * v[0] + r11 * v[1] + r12 * v[2],
+                r20 * v[0] + r21 * v[1] + r22 * v[2])
+
+    def rot_inv(v):
+        return (r00 * v[0] + r10 * v[1] + r20 * v[2],
+                r01 * v[0] + r11 * v[1] + r21 * v[2],
+                r02 * v[0] + r12 * v[1] + r22 * v[2])
+
+    fg_c = -b.mass * G
+    Fg_body = rot_inv((0.0, 0.0, fg_c))
+    # Torque about COM: gravity itself contributes ZERO (it acts AT the
+    # COM). What actually produces precession is the ground's NORMAL
+    # REACTION force at the offset contact point, which — for a top not
+    # accelerating vertically — is F_normal ~= -Fg (upward, opposing
+    # gravity). tau = r_contact_body x F_normal = r_contact_body x (-Fg) =
+    # -(r_contact_body x Fg_body) = Fg_body x r_contact_body (cross-product
+    # antisymmetry, a x b = -(b x a) — swapping operand order is the
+    # negation, at zero extra cost in this 4x-per-substep hot path): the
+    # negation is physically required, not a style choice. Fixed
+    # 2026-07-13 (found via playtest feedback that precession/orbital-
+    # travel direction looked wrong): the un-negated form was silently
+    # precessing OPPOSITE the real gyroscopic sense (verified against the
+    # classical "a spinning top precesses the same rotational way it
+    # spins" result, both analytically and numerically — see
+    # docs/rigidbody-acceptance-criteria.md's changelog). Slipped past
+    # score_rigidbody.py's crit2 because that check only ever compared
+    # abs(precession rate) to theory, never direction — also fixed, see
+    # that file.
+    tau_gravity = rb.cross3_s(Fg_body, r_contact_body)
+
+    N = b.mass * G * grip
+    omega_world = rot_fwd(omega_body)
+    r_contact_world = rot_fwd(r_contact_body)
+    v_slip_world = rb.cross3_s(omega_world, r_contact_world)
+    slip_mag = rb.norm3_s(v_slip_world)
+    denom = math.sqrt(slip_mag * slip_mag + LAMBDA * LAMBDA)
+    F_friction_world = tuple(-b.mu_tip * N * c / denom for c in v_slip_world)
+    F_friction_body = rot_inv(F_friction_world)
+    tau_friction = rb.cross3_s(r_contact_body, F_friction_body)
+
+    K_DRAG = _param(params, "K_DRAG_RESID", params.K_DRAG)
+    omega_mag = rb.norm3_s(omega_body)
+    coeff = -K_DRAG * b.k_drag_scale * b.I_spin * omega_mag
+    tau_aero = tuple(coeff * w for w in omega_body)
+
+    return tuple(g + f + a for g, f, a in zip(tau_gravity, tau_friction, tau_aero))
 
 
 def _resolve_contact(b1, b2, t, params, events, contact_budget):
@@ -354,6 +565,48 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
         b1.vy_imp -= Jt * ty / b1.mass
         b2.vx_imp += Jt * tx / b2.mass
         b2.vy_imp += Jt * ty / b2.mass
+
+        # --- transverse (off-axis) angular impulse: rigid-body port
+        # (Phase 1b, 2026-07-11). The SAME normal+tangential impulse above,
+        # applied at a 3D lever arm from each body's own COM to the contact
+        # point (horizontal: the existing r1/r2 contact radius, toward the
+        # other body; vertical: +h_tip above COM, see
+        # K_COLLISION_LEVER_FRAC in params.py), produces a genuine torque —
+        # this is what lets a hit knock a top's spin axis off-kilter
+        # (lean/nutation), not just change its planar velocity/Z-spin the
+        # way the pre-port model did. Angular impulse dL = r x J_vec,
+        # dOmega = I^-1 . dL in the body's own principal frame.
+        #
+        # Only the TRANSVERSE (X,Y body-frame) components are applied — the
+        # Z-axis (spin) component of r x J_vec (algebraically, exactly
+        # r*Jt: the tangential impulse's torque about the true contact
+        # radius; the normal impulse J contributes nothing to it) is
+        # deliberately dropped. This isn't a literal duplicate of the
+        # existing gear-mesh spin-steal/lobe-drain mechanisms above (those
+        # scale with J via an independently-tunable lever, K_STEAL_LEVER_MM
+        # — a different quantity, not double-counted) — it's a choice not
+        # to introduce a SECOND, uncoordinated Z-axis transfer pathway
+        # alongside the existing authored one, which could stack or fight
+        # it unpredictably. A friction-driven Z-axis torque scaling with
+        # actual contact geometry is a real, currently-unmodeled effect,
+        # left for a future pass if spin-steal ever needs re-deriving from
+        # first principles instead of its own hand-tuned budget. This
+        # addition is purely new: it touches a degree of freedom
+        # (transverse omega) nothing else in this function reads or writes.
+        K_LEVER = _param(params, "K_COLLISION_LEVER_FRAC", 1.0)
+        Fx = J * snx + Jt * tx
+        Fy = J * sny + Jt * ty
+        h_tip1 = max(b1.com_hr * b1.r_max, 1e-6) * K_LEVER
+        h_tip2 = max(b2.com_hr * b2.r_max, 1e-6) * K_LEVER
+        for body, r_lever, J_vec in (
+            (b1, (r1 * nx, r1 * ny, h_tip1), (-Fx, -Fy, 0.0)),
+            (b2, (-r2 * nx, -r2 * ny, h_tip2), (Fx, Fy, 0.0)),
+        ):
+            dL_world = rb.cross3_s(r_lever, J_vec)
+            dL_body = rb.quat_rotate_vector_inv_s(tuple(body.q), dL_world)
+            I1, I2, _ = body.I_diag
+            body.omega_body[0] += dL_body[0] / I1
+            body.omega_body[1] += dL_body[1] / I2
 
     # --- positional de-penetration, split by inverse mass ---
     corr = -sep * BETA_DEPEN
@@ -522,10 +775,19 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
     grv_decay = math.exp(-K_GRV_DAMP * dt_sub)
 
+    ROT_CAP_RAD_SINGLE = math.radians(_param(params, "SPIN_ROT_MAX_DEG_SINGLE", 10.0))
+    N_SUB_SPIN_MAX = int(_param(params, "N_SUB_SPIN_MAX", 2000))
+
     def frame_n_sub(live):
-        """Substeps for this frame: coarse unless some live pair could touch
-        within the frame (surface gap < margin + combined travel), then enough
-        that no body rotates more than ROT_CAP_RAD per substep."""
+        """Substeps for this frame: the looser of two independent gates.
+        Spin gate (rigidbody.py's Euler-equations stiffness, fires on spin
+        magnitude ALONE — an isolated high-spin body gets refinement too,
+        unlike before) OR contact gate (contour-sampling aliasing, only
+        fires when some live pair could touch within the frame)."""
+        spin_max = max((np.max(np.abs(b.omega_body)) for b in live), default=0.0)
+        n_spin = int(math.ceil(DT * spin_max / ROT_CAP_RAD_SINGLE)) if spin_max > 0 else 1
+        n_spin = max(n_sub_base, min(n_spin, N_SUB_SPIN_MAX))
+
         gated = False
         for i in range(len(live)):
             for j in range(i + 1, len(live)):
@@ -541,10 +803,11 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
             if gated:
                 break
         if not gated:
-            return n_sub_base
-        spin_max = max(abs(b.spin) for b in live)
-        n_fine = int(math.ceil(DT * spin_max / ROT_CAP_RAD)) if spin_max > 0 else 1
-        return max(n_sub_base, min(n_fine, N_SUB_CONTACT_MAX))
+            return n_spin
+        spin_max_contact = max(abs(b.spin) for b in live)
+        n_fine = int(math.ceil(DT * spin_max_contact / ROT_CAP_RAD)) if spin_max_contact > 0 else 1
+        n_contact = max(n_sub_base, min(n_fine, N_SUB_CONTACT_MAX))
+        return max(n_spin, n_contact)
 
     def a_tip_of(b):
         """Effective contact lever [mm]: a flat rides its rim at any lean; a
@@ -557,10 +820,9 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     for istep in range(n_steps + 1):
         active = [b for b in bodies if b.t_birth <= t + 1e-9]
 
-        # emit
+        # emit (lean/lean_az/spin are already synced from the last substep's
+        # rigid-body integration — no separate recompute needed)
         for b in active:
-            if b.alive:
-                _update_lean(b, params)
             steps.append({
                 "t": round(t, 4),
                 "body_id": b.id,
@@ -573,6 +835,13 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "rot": round(b.rot % (2.0 * math.pi), 5),
                 "lean": round(b.lean, 6),
                 "lean_az": round(b.lean_az, 5),
+                # Transverse angular-velocity components (body frame) — additive
+                # ahead of Phase 2's full quaternion schema cutover, so energy
+                # checks can compute true rotational KE (0.5*sum(I_i*w_i^2)) now
+                # instead of the scalar-spin-only approximation that misses
+                # nutation KE entirely.
+                "wx": round(float(b.omega_body[0]), 5),
+                "wy": round(float(b.omega_body[1]), 5),
                 "alive": b.alive,
             })
         _stream_flush(force=(istep == n_steps))
@@ -599,28 +868,37 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 r0 = math.hypot(b.x, b.y)
                 grip = contact_tilt_factor(b, r0, params)
 
-                # 1. spin decay: residual quadratic (aero, per-body m/I scale)
-                #    + Coulomb tip friction tau/I (the drain side of the tip
-                #    drive; unthrottled — a real tip always slips at the spin
-                #    term). a_tip uses last substep's lean (deterministic,
-                #    one-substep lag). Normal force is tilt-scaled (grip),
-                #    not the old constant m*g. The bite/climb term below adds
-                #    its own drain (alpha_bite) — it's a second Coulomb force
-                #    at the same contact point doing real work (radial climb
-                #    against gravity), so it must be paid from spin too, or
-                #    the stadium becomes a free energy source. Drain never
-                #    flips the spin sign.
-                a_tip_lever = a_tip_of(b)
-                alpha_tip = K_TIP_TORQUE * b.mu_tip * grip * b.mass * G * a_tip_lever / b.I_spin
-                alpha_bite = (K_TIP_BITE * b.tip_bite * grip * K_SURF_TILT_P
-                              * b.mu_tip * b.mass * G * a_tip_lever / b.I_spin)
-                dsp = (K_DRAG_RESID * b.k_drag_scale * b.spin * abs(b.spin)
-                       + math.copysign(alpha_tip + alpha_bite, b.spin)) * dt_sub
-                b.spin = 0.0 if abs(dsp) >= abs(b.spin) else b.spin - dsp
-
-                # 2. lean update (wobble + slope tilt) for this substep;
-                #    az_out is the outward radial azimuth at b's position
-                az_out = _update_lean(b, params, dt=dt_sub)
+                # 1+2. rigid-body rotational update: gravity-pivot + Coulomb
+                #    contact-friction torque (see _rotational_torque), RK4-
+                #    integrated through Euler's equations — replaces the old
+                #    split of quadratic/Coulomb spin decay (step 1) and the
+                #    wobble-oscillator lean update (step 2) with one
+                #    physically-grounded mechanism. az_out is the outward
+                #    radial azimuth at b's position (used by the drive terms
+                #    below; independent of the orientation update). Uses
+                #    rigidbody.py's scalar rotation-only fast path (not the
+                #    generic numpy state-vector API) — this call runs up to
+                #    4x per substep, tens of thousands of times per battle,
+                #    and battle.py never uses rk4_step's translational DOF
+                #    (position/velocity are tracked separately below via
+                #    vx_imp/vx_drv/vx_grv) — see rigidbody.py's scalar-path
+                #    docstring for the ~10x measured speedup this buys back.
+                def _torque_fn(q_t, w_t, _b=b, _params=params, _grip=grip):
+                    return _rotational_torque(q_t, w_t, _b, _params, _grip)
+                # Pull in any legacy scalar-spin mutation (wall scrub /
+                # spin-steal, both still applied to b.spin directly — see
+                # steps 4 and 6 below) made since the last sync. Without
+                # this, those writes are silently discarded: b.spin is a
+                # DERIVED mirror of b.omega_body[2] (_sync_derived_pose
+                # below), so the next integration would otherwise re-derive
+                # b.spin from the stale, pre-mutation omega_body.
+                b.omega_body[2] = b.spin
+                new_q, new_w = rb.rk4_step_rotation(
+                    tuple(b.q), tuple(b.omega_body), dt_sub, b.I_diag, _torque_fn)
+                b.q = np.array(new_q)
+                b.omega_body = np.array(new_w)
+                _sync_derived_pose(b)
+                az_out = math.atan2(b.y, b.x) if r0 > 1e-9 else 0.0
 
                 # 2b. bit-tip drive: friction at the contact point (offset
                 #     a_tip from the axis, on the down-slope side) opposes
@@ -638,7 +916,23 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 # cone. Mass cancels in friction accel; m/I stays in the
                 # DRAIN, where inertia belongs.
                 a_tip = a_tip_of(b)
-                sat = a_tip / (a_tip + _param(params, "TIP_SAT_MM", 2.0))
+                # TIP_SAT_EXP only applies to tip types with an explicit
+                # TIP_SAT_MM_BY_TYPE entry (point/ball) — gated 2026-07-13
+                # after discovering the exponent applied globally is NOT
+                # "barely affected" for flat/rubber as first assumed (a
+                # sat_base=0.5 -> 0.5**1.6=0.33 real reduction), which shifted
+                # wall-arrival dynamics enough to break score_wall.py crit6
+                # and score_stadium.py crit3. Scoping the exponent to only
+                # the tips it's meant to differentiate keeps every other tip
+                # type's physics byte-identical to pre-Phase-1.
+                if b.tip_type in TIP_SAT_MM_BY_TYPE:
+                    sat_mm = TIP_SAT_MM_BY_TYPE[b.tip_type]
+                    sat_exp = _param(params, "TIP_SAT_EXP", 1.6)
+                else:
+                    sat_mm = _param(params, "TIP_SAT_MM", 2.0)
+                    sat_exp = 1.0
+                sat_base = a_tip / (a_tip + sat_mm)
+                sat = sat_base ** sat_exp
                 a_cmd = K_TIP_DRIVE * b.mu_tip * grip * G * sat
                 s = 1.0 if b.spin >= 0 else -1.0
                 edx, edy = s * math.sin(az_out), -s * math.cos(az_out)
@@ -750,6 +1044,33 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                         dspin = min(dspin,
                                     _param(params, "WALL_SCRUB_CAP", 0.05) * abs(b.spin))
                         b.spin -= math.copysign(dspin, b.spin)
+
+                        # --- transverse (off-axis) angular impulse: rigid-
+                        # body port (Phase 1c, 2026-07-12). Same pattern as
+                        # _resolve_contact's collision torque — the wall
+                        # recoil impulse (magnitude J_wall, direction -e_r:
+                        # the wall pushes the body back toward center)
+                        # applied at a 3D lever arm from COM to the wall-
+                        # contact point (horizontal: r_blade toward the
+                        # wall, the same bearing the spin-scrub above reads
+                        # off b.r_at; vertical: +h_tip above COM, reusing
+                        # K_COLLISION_LEVER_FRAC — the same physical "how
+                        # far above COM does a side impact land" convention,
+                        # whether the impact is another top or the wall).
+                        # Only transverse (X,Y body-frame) components are
+                        # applied — same rationale as _resolve_contact's:
+                        # the Z-axis stays with the existing budgeted
+                        # spin-scrub above, not this new mechanism.
+                        K_LEVER = _param(params, "K_COLLISION_LEVER_FRAC", 1.0)
+                        h_tip_wall = max(b.com_hr * b.r_max, 1e-6) * K_LEVER
+                        r_lever = (r_blade * e_rx, r_blade * e_ry, h_tip_wall)
+                        J_vec = (-J_wall * e_rx, -J_wall * e_ry, 0.0)
+                        dL_world = rb.cross3_s(r_lever, J_vec)
+                        dL_body = rb.quat_rotate_vector_inv_s(tuple(b.q), dL_world)
+                        I1, I2, _ = b.I_diag
+                        b.omega_body[0] += dL_body[0] / I1
+                        b.omega_body[1] += dL_body[1] / I2
+
                         wall_strikes.append({
                             "t": round(t, 5), "body_id": b.id,
                             "x": round(b.x, 3), "y": round(b.y, 3),
@@ -779,11 +1100,13 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 for j in range(i + 1, len(live)):
                     _resolve_contact(live[i], live[j], t, params, events, contact_budget)
 
-            # 7. topple check (same triggers as simulate.py)
+            # 7. topple check: b.lean is now the real orientation angle
+            #    (body spin axis vs world vertical) instead of a heuristic
+            #    wobble amplitude — same threshold constants, real physics.
             for b in live:
                 if not b.alive:
                     continue  # already ring-out'd this substep
-                if b.wobble_amp is not None and (b.wobble_amp > LEAN_TOPPLE or abs(b.spin) < SPIN_TOPPLE):
+                if b.lean > LEAN_TOPPLE or abs(b.spin) < SPIN_TOPPLE:
                     b.alive = False
                     b.death_t = t
                     b.death_cause = "sleep_out" if abs(b.spin) < SPIN_TOPPLE else "topple"
@@ -811,6 +1134,7 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "name": b.props.get("name", b.id),
                 "total_mass_g": b.mass,
                 "I_spin": b.I_spin,
+                "I_diag": list(b.I_diag),
                 "com_height_ratio": b.com_hr,
                 "spin_0": b.spin_0,
                 "k_drag_eff": K_DRAG_RESID * b.k_drag_scale,

@@ -4,7 +4,9 @@ Gate: `sim/score_stadium.py` (exit 0 iff all six criteria pass). Written per
 the 2026-07-03 playtest handoff
 (`docs/handoffs/2026-07-03-stadium-physics-and-ratchet.md`): the acceptance
 instrument is `sim/telemetry.py`, wired into the gate so "the gate passes but
-it looks dead" can't recur.
+it looks dead" can't recur. Criteria 3 and 4 were reframed 2026-07-13 for the
+rigid-body port (see this doc's changelog) — same criterion count, different
+logic.
 
 ## The failure this exists to prevent
 
@@ -33,10 +35,17 @@ The stadium surface is in the equations of motion — the SAME surface
   `v^2/r = a_g(r)` stays; faster rides higher; spin decay (through the
   rolling ceiling) walks it down the wall into the pocket. No synthetic
   center-pull remains (`K_ORBIT_DAMP` is simulate.py-only now).
-- **Tilt emerges**: emitted lean composes the Unit-1 wobble (outward) with
-  surface-normal alignment `K_SURF_TILT * atan(z'(r))` (inward) — a top
-  riding the wall visibly banks, and the larger contact lever correctly
-  costs spin through the Coulomb drain.
+- **Tilt emerges**: as of the rigid-body port (2026-07-11/13, see this doc's
+  changelog), `battle.py`'s `_update_lean`/wobble-amplitude oscillator no
+  longer exists — emitted `lean` is the real orientation angle from
+  `sim/rigidbody.py`'s Euler's-equations integrator, driven by an actual
+  gravity-pivot torque (genuine gyroscopic precession + nutation, no
+  authored oscillator) and damped by real Coulomb contact friction at the
+  tip. `K_SURF_TILT * atan(z'(r))` is still the grip-alignment reference
+  angle `contact_tilt_factor` compares the real lean against (a top riding
+  the wall still visibly banks, and losing that alignment still costs
+  grip/spin through the Coulomb drain) — just no longer summed with a
+  heuristic wobble term, since there isn't one anymore.
 - Tip drive force is Coulomb-bounded: accel `= K_TIP_DRIVE * mu_tip * G *
   a_tip/(a_tip + TIP_SAT_MM)` — saturating in tip size (never `a_tip^2`),
   throttled to zero as TOTAL velocity along the roll direction reaches the
@@ -60,11 +69,25 @@ default 1v1 launch log.
 2. **Gradual speed decay** — mid-life mean speed ≥ 15% of peak and
    ≥ 40 mm/s (the old model collapsed to ~4 mm/s by t=4 s). Shares the
    pinned self-test.
-3. **Slope tilt** — mean emitted lean over the outer half of visited radii
-   exceeds the inner half by ≥ 0.04 rad. *Self-test:* `K_SURF_TILT=0` must
-   FAIL (lean must come from the surface, not wobble bookkeeping).
-4. **Spiral-in** — mean radius over the first quarter of life exceeds the
-   last quarter by ≥ 10 mm (pinned-at-wall and parked-at-center both fail).
+3. **Slope tilt** (reframed 2026-07-13, see changelog) — removing surface-
+   tilt coupling (`K_SURF_TILT=0`, same body/launch otherwise) measurably
+   changes the inner/outer lean gap, by ≥ 2 deg. Reframed from a fixed
+   direction ("outer exceeds inner") to a magnitude-of-difference check
+   after the rigid-body port's real "sleeping top" settling dynamics made
+   a single run's pooled radius-split direction unreliable (dominated by a
+   time confound, not radius) — see `sim/score_stadium.py`'s
+   `crit3_slope_tilt` docstring for the full reasoning. *Self-test:*
+   passing the SAME trajectory as both the real and no-tilt argument
+   (zero possible difference) must FAIL.
+4. **Orbit not frozen** (reframed 2026-07-13, see changelog) — the orbit
+   radius's post-launch-transient quarters (2nd/3rd/4th) span a real
+   range, ≥ 15mm — direction-agnostic (a pinned-at-wall or parked-at-
+   center top shows near-zero range either way). Reframed from "walks
+   inward" after the rigid-body port's tops started settling toward an
+   OUTER equilibrium orbit instead of spiraling to center in the tested
+   scenarios (real physics — lower wobble as spin decays means better
+   grip means more effective tip-drive thrust, even as raw spin keeps
+   dropping). *Self-test:* the pinned-at-rim playtest shape must FAIL.
 5. **Energy honesty** — total mechanical energy (spin KE + translational KE
    + `m*G*z(r)` on the dish) from emitted steps never rises > 0.5% in a step
    and ends below its start, outside the wall zone — gravity exchanges,
@@ -155,3 +178,29 @@ narrower launch-speed band than before. All 8 gate scripts (`score.py` through
 `score_builder.py`) pass, and a Godot headless autopilot run
 (`godot --headless --path godot -- --autopilot P1=... P2=...`) completes the full
 setup→preview→match pipeline against the new geometry.
+
+## Changelog — 2026-07-11/13: rigid-body port + gravity-torque sign fix
+
+**2026-07-11 (Phase 1a):** `battle.py`'s wobble-amplitude oscillator
+(`_update_lean`, `wobble_amp`, `wobble_phase`) was removed entirely — lean is
+now the real orientation angle from `sim/rigidbody.py`'s Euler's-equations
+integrator (see `docs/rigidbody-acceptance-criteria.md`). No criteria in this
+doc changed shape at that point; all 6 passed against the new engine with the
+same logic, since the model description in this doc's "Tilt emerges" section
+was written referencing "Unit-1 wobble" and needed catching up (fixed as part
+of this same changelog entry, alongside the rest below — an oversight from
+2026-07-11, only corrected 2026-07-13 once the drift was flagged in review).
+
+**2026-07-13 (playtest bug fix):** a real sign error was found and fixed in
+`_rotational_torque`'s gravity-precession torque (see
+`docs/unit-2-acceptance-criteria.md` and `docs/rigidbody-acceptance-criteria.md`
+for the full derivation) — precession had been running OPPOSITE the real
+gyroscopic sense since the Phase 1a port landed. The fix has real behavioral
+consequences for this doc's model: tops now show a genuine "sleeping top"
+settle (lean peaks early, then decays toward a stable low value as spin
+drops, rather than growing toward death) and no longer reliably spiral
+inward (the tested launches now settle toward an OUTER equilibrium orbit
+instead). Criteria 3 and 4 were reframed as a result — see their entries
+above for the new logic and `sim/score_stadium.py`'s docstrings for full
+measured numbers and self-test details. All 6 criteria (new logic) + the
+box-stadium/collision/wall/match/builder/stats/card/tuning gates all pass.

@@ -141,9 +141,26 @@ def combined_inertia(mesh_density_pairs):
 
 
 def spin_axis_from_inertia(I):
-    """For a disk-like top: spin axis = eigenvector of max principal moment."""
+    """For a disk-like top: spin axis = eigenvector of max principal moment.
+
+    Returns (axis, w, V): axis = V[:,2] (max-moment eigenvector, unchanged
+    convention), w = all three eigenvalues ascending, V = the full 3x3
+    eigenvector matrix (columns = principal axes in CAD/assembly frame,
+    ascending order) — the true principal-inertia frame, needed by the
+    rigid-body integrator's Euler's-equations torque terms.
+
+    eigh's per-column sign is arbitrary, so V is a proper rotation (det=+1)
+    only by chance (~50/50 per input) — confirmed to flip on real designs
+    (THE FIST comes back det=-1). A reflection silently mirrors body-frame
+    cross products (torque, angular momentum) for whichever design draws the
+    wrong sign. Flip the MIN-moment column (V[:,0], not otherwise consumed
+    anywhere — axis stays V[:,2] unchanged, so r_env/existing derived stats
+    are untouched) to force det(V)=+1 whenever eigh hands back a reflection."""
     w, V = np.linalg.eigh(I)  # ascending eigenvalues
-    return V[:, 2], w          # max moment axis, all moments
+    if np.linalg.det(V) < 0:
+        V = V.copy()
+        V[:, 0] *= -1.0
+    return V[:, 2], w, V        # max moment axis, all moments, full frame
 
 
 def band_limit_envelope(r_env, h_max=None):
@@ -262,8 +279,8 @@ def analyze_folder(folder):
 
     mesh_density_pairs = [(m, d) for _, _, d, m, _ in loaded]
     total_mass, com, I = combined_inertia(mesh_density_pairs)
-    axis, moments = spin_axis_from_inertia(I)
-    I_spin, I_tilt = moments[2], moments[0]
+    axis, moments, principal_axes = spin_axis_from_inertia(I)
+    I_spin, I_mid, I_tilt = moments[2], moments[1], moments[0]
 
     meshes = [m for _, _, _, m, _ in loaded]
     r_env = r_theta_envelope(meshes, com, axis)
@@ -319,12 +336,16 @@ def analyze_folder(folder):
     # validation: derived numbers must be finite — garbage geometry must fail
     # loudly, never silently feed the sim
     for label, val in (("total_mass", total_mass), ("I_spin", I_spin),
+                       ("I_mid", I_mid), ("I_tilt", I_tilt),
                        ("com_height_ratio", com_ht)):
         if not np.isfinite(val):
             raise ValueError(f"{os.path.basename(folder)}: non-finite {label} "
                              f"derived from geometry")
     if not np.all(np.isfinite(r_env)):
         raise ValueError(f"{os.path.basename(folder)}: non-finite r_env contour")
+    if not np.all(np.isfinite(principal_axes)):
+        raise ValueError(f"{os.path.basename(folder)}: non-finite principal_axes "
+                         f"derived from geometry")
 
     return dict(
         name=os.path.basename(folder.rstrip("/")),
@@ -332,7 +353,9 @@ def analyze_folder(folder):
         part_com_z=part_com_z,
         total_mass=total_mass,
         I_spin=I_spin,
+        I_mid=I_mid,
         I_tilt=I_tilt,
+        principal_axes=principal_axes.tolist(),
         max_r=max_r,
         height=height,
         com_height_ratio=com_ht,
@@ -344,6 +367,7 @@ def analyze_folder(folder):
         bit_tip=bit_tip,
         tip_r_flat_mm=tip_r_flat,
         tip_r_curv_mm=tip_r_curv,
+        tip_sharpness=tip_sharpness,
         mu_tip=mu_tip,
         n_parts=len(loaded),
         warnings=warnings,
@@ -371,6 +395,7 @@ def fmt(d):
         f"  bit tip ................ {d['bit_tip']}{tip_geom}\n"
         f"  total mass ............. {d['total_mass']:.1f} g\n"
         f"  I_spin (stamina) ....... {d['I_spin']:.3e} g*mm^2   <- higher = spins longer / harder to push out\n"
+        f"  I_mid .................. {d['I_mid']:.3e} g*mm^2\n"
         f"  I_tilt (anti-topple) ... {d['I_tilt']:.3e} g*mm^2\n"
         f"  max radius ............. {d['max_r']:.1f} mm\n"
         f"  height ................. {d['height']:.1f} mm\n"

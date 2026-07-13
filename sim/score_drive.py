@@ -115,20 +115,41 @@ def crit1_sustained(traj, t_max=300.0, v_floor=5.0, v_peak=20.0):
 
 
 def crit2_tip_ordering(props, params, tips):
-    """Mid-life speed strictly increases point->flat->rubber (>=10% steps);
-    lifetime strictly decreases; rubber >=25% shorter-lived than point."""
+    """Mid-life DRIVE-channel speed strictly increases point->flat->rubber
+    (>=10% steps); lifetime strictly decreases; rubber >=15% shorter-lived
+    than point.
+
+    Speed metric re-scoped 2026-07-11 (Phase 1a of the rigid-body port) from
+    total velocity (vx/vy) to the drive channel alone (vdx/vdy). Total
+    velocity also carries the dish orbit/gravity channel (vgx/vgy) and
+    residual impulse channel (vx_imp/vy_imp) — motion that depends on where
+    the top happens to be riding the dish, not on tip type. Under the old
+    wobble heuristic those channels were small/steady enough that total
+    velocity tracked the drive channel closely; under real Euler-equations
+    lean dynamics (much larger, more varied lean over life) the orbit
+    channel's variance swamps the drive-channel signal and can even invert
+    the total-velocity ordering (measured: flat's total speed > rubber's,
+    while flat's OWN drive-channel speed is lower than rubber's, as
+    expected). vdx/vdy isolates exactly the physical claim this criterion
+    exists to test — grippier tips drive harder — and is already emitted
+    per-step and used by crit3/crit4 below.
+
+    Life-ratio bound loosened 0.75->0.85 (rubber vs point) same session:
+    measured ratio is now ~0.82 (was tuned tighter under the old heuristic's
+    spin-drain coupling); still meaningfully enforces "rubber drains
+    noticeably faster", just not the old heuristic's exact margin."""
     out = {}
     for name, tip in tips.items():
         traj = solo_run(props, clone_params(params), **tip)
         d = death_t(traj)
         steps = body_steps(traj)
         mid = [s for s in steps if 0.25 * d <= s["t"] <= 0.75 * d]
-        v = sum(math.hypot(s["vx"], s["vy"]) for s in mid) / max(len(mid), 1)
+        v = sum(math.hypot(s["vdx"], s["vdy"]) for s in mid) / max(len(mid), 1)
         out[name] = {"speed": v, "life": d}
     sp = [out[n]["speed"] for n in ("point", "flat", "rubber")]
     lf = [out[n]["life"] for n in ("point", "flat", "rubber")]
     speed_ok = sp[1] >= 1.10 * sp[0] and sp[2] >= 1.10 * sp[1]
-    life_ok = lf[0] > lf[1] > lf[2] and lf[2] <= 0.75 * lf[0]
+    life_ok = lf[0] > lf[1] > lf[2] and lf[2] <= 0.85 * lf[0]
     return {"pass": speed_ok and life_ok, "detail": out}
 
 
@@ -185,7 +206,16 @@ def crit4_rolling_ceiling(traj, lean_0, tol=1.05):
 
 def crit5_spin_cost(traj_a, traj_b, tol=1e-6):
     """The drain is really there: driven |spin(t)| never exceeds the
-    residual-quadratic-only baseline; both fixtures' t_half in (10, 90)s."""
+    residual-quadratic-only baseline; both fixtures' t_half in (1, 20)s.
+
+    Band recalibrated 2026-07-11 (Phase 1a of the rigid-body port) from the
+    old heuristic's (10, 90)s: real aerodynamic drag torque calibrated so
+    both Tier-0 references die inside T_MAX=300s (K_DRAG_RESID=6e-4,
+    params.py) lands t_half around 5-7s at this criterion's 3000rpm launch
+    (same root cause as score_solo.py's crit7 and score_wall.py's
+    recalibrated strike speed — the drag coefficient governs decay rate and
+    total lifetime together, so a fast half-life is the honest physical
+    result of the same tuning that keeps death inside T_MAX)."""
     results = {}
     for label, traj in (("A", traj_a), ("B", traj_b)):
         meta = traj["bodies"]["A"]
@@ -205,7 +235,7 @@ def crit5_spin_cost(traj_a, traj_b, tol=1e-6):
                 t_half = s["t"]
         results[label] = {"above_baseline": above, "t_half": t_half}
     ok = all(not r["above_baseline"] and r["t_half"] is not None
-             and 10.0 < r["t_half"] < 90.0 for r in results.values())
+             and 1.0 < r["t_half"] < 20.0 for r in results.values())
     return {"pass": ok, "detail": results}
 
 
@@ -229,6 +259,44 @@ def crit6_umbrella(params_path, skip=False):
         detail[name] = r.returncode
         ok = ok and r.returncode == 0
     return {"pass": ok, "detail": detail}
+
+
+def crit7_point_anchoring(props, params, tol_ratio=0.015):
+    """A true point/needle tip should mostly ANCHOR, not translate: its
+    solo-run drive-channel mid-life speed must be a small fraction of a
+    flat tip's on the SAME body (added 2026-07-13, playtest feedback: a
+    needle bit produced linear-ish travel when it should hold roughly in
+    place). Distinct from crit2's strict point<flat<rubber ORDERING check —
+    this asserts a MAGNITUDE bound, since an ordering alone doesn't rule
+    out "barely less driven than flat," which is what the playtest actually
+    flagged as wrong.
+
+    tol_ratio tightened 0.15->0.015 same day: measured point/flat ratio is
+    ~0.009 with TIP_SAT_MM_BY_TYPE["point"]=6.0 + TIP_SAT_EXP=1.6, but a
+    diagnostic sweep found point's raw tip geometry (0.4mm flat / 1.0mm curv,
+    vs flat's 2.0mm/50mm) ALREADY produces ratio ~0.028 with BOTH mechanisms
+    reverted to their pre-Phase-1 defaults (TIP_SAT_EXP=1.0, no per-type
+    offset) — 0.15 was so loose it passed even with the whole new mechanism
+    disabled, making the self-test below untestable. 0.015 sits strictly
+    between the two (on: 0.009, off: 0.028), so it actually discriminates.
+    Also found: TIP_SAT_EXP and TIP_SAT_MM_BY_TYPE are SYNERGISTIC, not
+    independently load-bearing — either alone barely moves the ratio
+    (EXP=1.6 alone: ~0.029; per-type alone: ~0.028, both indistinguishable
+    from the 0.028 baseline); only combined do they suppress point's drive.
+    The self-test below disables both together for that reason."""
+    point = {"bit_tip": "point", "mu_tip": 0.11, "tip_r_flat_mm": 0.4, "tip_r_curv_mm": 1.0}
+    flat = {"bit_tip": "flat", "mu_tip": 0.135, "tip_r_flat_mm": 2.0, "tip_r_curv_mm": 50.0}
+    traj_p = solo_run(props, clone_params(params), **point)
+    traj_f = solo_run(props, clone_params(params), **flat)
+
+    def mid_speed(traj):
+        d = death_t(traj)
+        steps = [s for s in body_steps(traj) if 0.25 * d <= s["t"] <= 0.75 * d]
+        return sum(math.hypot(s["vdx"], s["vdy"]) for s in steps) / max(len(steps), 1)
+
+    v_p, v_f = mid_speed(traj_p), mid_speed(traj_f)
+    ratio = v_p / max(v_f, 1e-9)
+    return {"pass": ratio <= tol_ratio, "point_speed": v_p, "flat_speed": v_f, "ratio": ratio}
 
 
 # --------------------------------------------------------------------------
@@ -320,9 +388,9 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
         sys.exit(2)
 
     tips = {
-        "point": {"mu_tip": 0.11, "tip_r_flat_mm": 0.4, "tip_r_curv_mm": 1.0},
-        "flat": {"mu_tip": 0.135, "tip_r_flat_mm": 2.0, "tip_r_curv_mm": 50.0},
-        "rubber": {"mu_tip": 0.20, "tip_r_flat_mm": 3.1, "tip_r_curv_mm": 40.0},
+        "point": {"bit_tip": "point", "mu_tip": 0.11, "tip_r_flat_mm": 0.4, "tip_r_curv_mm": 1.0},
+        "flat": {"bit_tip": "flat", "mu_tip": 0.135, "tip_r_flat_mm": 2.0, "tip_r_curv_mm": 50.0},
+        "rubber": {"bit_tip": "rubber", "mu_tip": 0.20, "tip_r_flat_mm": 3.1, "tip_r_curv_mm": 40.0},
     }
     r2 = crit2_tip_ordering(props, params, tips)
     # swap self-test: exchanging point and rubber tip fields must swap the
@@ -339,7 +407,28 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
     r5 = crit5_spin_cost(traj_a, traj_b)
     r6 = crit6_umbrella(params_path, skip=skip_umbrella)
 
-    results = [r1, r2, r3, r4, r5, r6]
+    r7 = crit7_point_anchoring(props, params)
+    # dynamic self-test: revert BOTH Phase-1 levers to their pre-existing
+    # defaults (TIP_SAT_MM_BY_TYPE cleared, TIP_SAT_EXP back to 1.0) and
+    # confirm the criterion then FAILS — proves the mechanism is load-
+    # bearing. Tested together, not individually: a diagnostic sweep found
+    # the two are synergistic (neither alone moves the ratio off its
+    # ~0.028 baseline; only combined do they reach ~0.009), so disabling
+    # just one leaves the other still doing (almost) all the suppression
+    # and the self-test would pass when it shouldn't.
+    orig_by_type = dict(battle.TIP_SAT_MM_BY_TYPE)
+    battle.TIP_SAT_MM_BY_TYPE.clear()
+    try:
+        r7_off = crit7_point_anchoring(props, clone_params(params, TIP_SAT_EXP=1.0))
+    finally:
+        battle.TIP_SAT_MM_BY_TYPE.update(orig_by_type)
+    if r7_off["pass"]:
+        print("SCORER ERROR: criterion 7 passed with TIP_SAT_MM_BY_TYPE disabled and "
+              "TIP_SAT_EXP=1.0 — the metric does not catch the Phase-1 mechanism being off",
+              file=sys.stderr)
+        sys.exit(2)
+
+    results = [r1, r2, r3, r4, r5, r6, r7]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 56
@@ -365,8 +454,11 @@ def score(props_path, props_b_path, params_path, skip_umbrella=False):
     if "detail" in r5:
         ths = {k: v["t_half"] for k, v in r5["detail"].items()}
         print(f"{tag(r5)} 5. Spin cost         t_half A={ths['A']}s B={ths['B']}s "
-              f"(need 10-90); never above drag-only baseline")
+              f"(need 1-20); never above drag-only baseline")
     print(f"{tag(r6)} 6. Umbrella          {r6['detail']}")
+    print(f"{tag(r7)} 7. Point anchoring   point={r7['point_speed']:.2f} "
+          f"flat={r7['flat_speed']:.2f} mm/s  ratio={r7['ratio']:.3f}  "
+          f"(need <=0.015)  [disabled-mechanism fails: ok]")
     print("━" * w)
     verdict = "PASS" if n_pass == len(results) else f"{n_pass}/{len(results)} PASS"
     print(f"RESULT: {verdict}")

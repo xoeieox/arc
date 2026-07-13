@@ -233,7 +233,7 @@ func _add_row(p: Dictionary) -> void:
 
 func _fmt(v: float) -> String:
 	return String.num(v, 6).rstrip("0").rstrip(".") if abs(v) >= 1e-3 or v == 0.0 \
-			else "%.2e" % v
+			else String.num_scientific(v)
 
 func _sync_row(name_: String) -> void:
 	var row: Dictionary = _rows[name_]

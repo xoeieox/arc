@@ -256,6 +256,10 @@ def precompute(folder, out_path="props.json"):
         "name": result["name"],
         "total_mass_g": round(result["total_mass"], 4),
         "I_spin": round(result["I_spin"], 2),
+        "I_mid": round(result["I_mid"], 2),
+        "I_tilt": round(result["I_tilt"], 2),
+        "principal_axes": [[round(float(v), 8) for v in row]
+                            for row in result["principal_axes"]],
         "com_height_ratio": round(result["com_height_ratio"], 6),
         "r_env": [round(float(v), 4) for v in result["r_env"]],
         "bit_tip": result["bit_tip"],
@@ -268,6 +272,8 @@ def precompute(folder, out_path="props.json"):
         props["tip_r_curv_mm"] = round(result["tip_r_curv_mm"], 4)
     if result.get("mu_tip") is not None:
         props["mu_tip"] = result["mu_tip"]
+    if result.get("tip_sharpness") is not None:
+        props["tip_sharpness"] = round(result["tip_sharpness"], 4)
     if result.get("warnings"):
         props["warnings"] = result["warnings"]
         for w in result["warnings"]:
@@ -280,6 +286,8 @@ def precompute(folder, out_path="props.json"):
     print(f"  name          : {props['name']}")
     print(f"  total_mass_g  : {props['total_mass_g']:.1f} g")
     print(f"  I_spin        : {props['I_spin']:.3e} g*mm^2")
+    print(f"  I_mid         : {props['I_mid']:.3e} g*mm^2")
+    print(f"  I_tilt        : {props['I_tilt']:.3e} g*mm^2")
     print(f"  com_height_ratio: {props['com_height_ratio']:.3f}")
     print(f"  bit_tip       : {props['bit_tip']}")
     print(f"  n_parts       : {props['n_parts']}")

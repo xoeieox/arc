@@ -358,6 +358,79 @@ first (`numpy`, `trimesh`, `matplotlib`).
    (a same-machine scratch file only needs `flush()` for cross-process
    visibility; fsync's disk-durability barrier worked against the feature's
    own latency goal). Gate: `docs/streaming-acceptance-criteria.md`.
+   Rigid-body physics port LANDED 2026-07-13 (all gates green, 3 subagent
+   reviews + a 4th post-fix review, all clean), direct owner request — the
+   hand-tuned heuristic (scalar spin + quadratic drag + a sine-wave wobble
+   oscillator) is replaced with genuine rigid-body physics: quaternion
+   orientation, Euler's equations, the real inertia tensor from geometry
+   (`analyze.py`'s `combined_inertia`, previously computed but only its max
+   moment ever used). New `sim/rigidbody.py` — a generic quaternion+Euler's-
+   equations RK4 integrator, gated standalone (`docs/rigidbody-acceptance-
+   criteria.md`) against closed-form physics (torque-free conservation,
+   fast-spin precession rate AND direction, quaternion normalization,
+   torque-injection ramp) before touching game code. `battle.py`'s solo
+   dynamics, two-body collision, and wall-strike were each ported in turn
+   (Phase 1a/1b/1c): collisions and wall strikes now apply a genuine
+   transverse (off-axis) angular impulse from a 3D lever arm at the contact
+   point, so a hit can knock a top's spin axis off-kilter — physically
+   impossible under the old model, and the direct mechanism behind
+   validating the owner's hypothesis that a tall/heavy COM is stable solo
+   but a liability once knocked off-axis in battle (`score_collision.py`
+   crit6, `score_wall.py` crit6 — both use a controlled COM-height-scaling
+   methodology since raw reference-vs-reference comparisons are confounded
+   by absolute mass/inertia). `Body` keeps scalar `lean`/`lean_az`/`spin`
+   as permanent, always-synced convenience mirrors of the real
+   quaternion/omega state (NOT a temporary shim) since gear-mesh spin-steal
+   and wall-scrub legitimately model their effect as direct Z-axis angular-
+   momentum adjustments. Deliberately deferred: unifying the bit-tip drive
+   channel's translational force with the real contact friction (high risk
+   to the most delicately-tuned mechanism in the sim, no live correctness
+   gap — `score_solo.py`'s energy-honesty check already verifies the whole
+   system via the real tensor) — needle/ball/flat tip differentiation stays
+   on the pre-port heuristic for now, a known, documented gap. Performance:
+   `rigidbody.py` gained a scalar (non-numpy) rotation-only fast path plus
+   a shared-rotation-matrix optimization in `battle.py`'s hot torque
+   function — numpy's per-call dispatch overhead dominates at this array
+   size, called up to 4x per RK4 substep, tens of thousands of times per
+   battle; combined ~5x speedup keeps the live-preview panel's <1s budget
+   (`score_builder.py` crit5) intact.
+
+   Playtest bug fix (same day): the owner reported the pre-launch ghost
+   showed correct CW/right-spin by default but battle needed "reverse"
+   toggled to get CW behavior. Root cause was NOT a Godot rendering bug —
+   ghost and real battle playback provably share identical rendering code
+   (verified two independent ways) — it was a genuine sign error in
+   `_rotational_torque`'s gravity-pivot torque: gravity itself contributes
+   zero torque about the COM (it acts there); the real driver is the
+   ground's normal reaction force at the offset contact point
+   (`F_normal ~= -F_gravity`), so `tau = r_contact x F_normal =
+   -(r_contact x Fg)` — the negation had been missing, making tops
+   precess OPPOSITE their real gyroscopic sense since the Phase 1a
+   landing. Verified via independent analytical derivation + numerical
+   check (both confirmed against the standard "a top precesses the same
+   rotational way it spins" result) before touching code — this is the
+   single most consequential fix in the whole initiative, so it got
+   re-derived from scratch rather than pattern-matched. Slipped past
+   `score_rigidbody.py`'s precession gate because that check only ever
+   compared `abs(rate)` to theory, never direction — fixed alongside (now
+   checks both spin polarities' sign too). The fix has real behavioral
+   consequences, not just a relabeling: tops now show a genuine "sleeping
+   top" settle (lean peaks early, then decays toward a stable low value —
+   real, well-documented gyroscopic physics) instead of growing wobble
+   toward death, and orbits now settle toward an outer equilibrium instead
+   of reliably spiraling inward. Three gate criteria were reframed to match
+   (`score_solo.py` crit8, `score_stadium.py` crit3/crit4 — see each file's
+   docstring and `docs/stadium-acceptance-criteria.md`'s changelog for the
+   full reasoning and self-test redesigns). Also fixed the same playtest
+   session: a mislabeled Godot checkbox ("Reverse spin (CW)" had it
+   backwards — unchecked/default was already correct CW), and a box-
+   stadium corner-trap bug (`wall_probe`'s box-shape branch picked a single
+   axis-aligned wall normal via a hard comparison, so a top wedged in a
+   corner oscillated between X-only and Y-only micro-strikes every substep
+   instead of ever recoiling out along the diagonal — fixed to treat the
+   corner as a rounded post with a smoothly-varying diagonal normal, gated
+   by a new `score_box_stadium.py` crit7).
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 

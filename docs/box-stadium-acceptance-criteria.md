@@ -1,8 +1,9 @@
 # Rectangular Box Stadium — Acceptance Criteria
 
-Gate: `sim/score_box_stadium.py` (exit 0 iff all six criteria pass). Mirrors
+Gate: `sim/score_box_stadium.py` (exit 0 iff all seven criteria pass). Mirrors
 `docs/wall-recoil-acceptance-criteria.md`'s format and rigor for a smaller,
-non-Unit feature.
+non-Unit feature. Criterion 7 (added 2026-07-13) verifies the corner-trap fix
+described in this doc's changelog below.
 
 ## The failure this exists to prevent
 
@@ -64,6 +65,12 @@ loudly rather than risk a wrong result.
    didn't perturb the existing circular gates.
 6. **Match-mode guard** — `arc_pipeline.run()` with `mode: "match"` and
    `arena_shape: "box"` raises loudly rather than producing a result.
+7. **Corner normal is smooth** (added 2026-07-13) — sweeping a body's
+   position across a box corner's `dx==dy` line, `wall_probe`'s wall normal
+   varies continuously (worst single-step jump <10deg, exactly 45deg at the
+   crossing) instead of discontinuously flipping between a pure-X and
+   pure-Y normal — see this doc's changelog for the corner-trap bug this
+   catches.
 
 ## Landed numbers (2026-07-06, BOX_HALF_X_MM=260, BOX_HALF_Y_MM=170,
 BOX_OUT_MARGIN_MM=20, PagodaCalm reference)
@@ -75,3 +82,22 @@ BOX_OUT_MARGIN_MM=20, PagodaCalm reference)
   identical trajectories.
 - Umbrella (`score.py`, `score_collision.py`, `score_wall.py`,
   `score_stadium.py`) all re-run PASS with `STADIUM_SHAPE` at its bowl default.
+
+## Changelog — 2026-07-13: corner-trap fix
+
+Playtest feedback (direct owner report, high-recoil blade testing): tops wedged
+into a corner of the box stadium got stuck instead of recoiling out. Root
+cause: `wall_probe`'s box-shape branch picked ONE wall's axis-aligned normal
+via a hard `dx >= dy` comparison — in the corner region (past BOTH walls at
+once), a top sitting near the `dx==dy` boundary would flip between a
+purely-X and purely-Y normal from one substep to the next (whichever
+penetration was marginally larger that instant), each strike consuming
+energy (inelastic recoil, spin scrub) without ever accumulating a clean
+escape impulse along the actual diagonal a real corner would push it. Fixed
+by treating the corner region (`dx>0 and dy>0`) as a rounded corner post:
+Euclidean distance from the corner point, normal pointing diagonally away
+from it, varying smoothly as the body moves (verified: a body 5mm past both
+walls now gets a clean 45deg normal, and nearby positions vary by <1deg
+rather than snapping between 0deg and 90deg). Flat-wall regions (only one of
+dx/dy positive) are unchanged. All 6 criteria + the bowl-regression umbrella
+still pass.

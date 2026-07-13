@@ -149,6 +149,56 @@ def crit5_noop_inside(traj_a, traj_b):
             "max_r": max_r, "strikes": strikes}
 
 
+def crit6_transverse_torque(props, params):
+    """Rigid-body port (Phase 1c, 2026-07-12): a wall strike now also
+    applies a transverse (off-axis) angular impulse, not just the radial
+    recoil + Z-axis spin scrub — mirrors sim/score_collision.py's
+    crit6_com_height_liability, added when Phase 1b's review flagged that
+    the wall port (explicitly documented as "the SAME pattern" as
+    collision) had no equivalent gate criterion, only manual verification.
+
+    On/off comparison at a fixed, exaggerated COM height (2x
+    com_height_ratio, mass/inertia/contour otherwise unchanged — same
+    controlled-variable approach as the collision criterion), rather than
+    comparing across COM scales: after fixing a real sign bug in the
+    gravity-precession torque (2026-07-13, see
+    docs/rigidbody-acceptance-criteria.md's changelog), the top now settles
+    into a decaying-lean "sleeping top" curve well before reaching the
+    wall (~1s travel time), so the background lean trend at the strike
+    moment is itself curving in a COM-scale-dependent way — comparing
+    1x-vs-2x deltas at the same absolute time window picked up phase noise
+    from that curve, not just the mechanism's own contribution. Comparing
+    mechanism-on vs mechanism-off (K_COLLISION_LEVER_FRAC=0) AT THE SAME
+    2x-COM scale cancels that shared background out directly: measured
+    on=1.76deg vs off=0.0002deg, robust across a 0.02-0.3s window sweep."""
+    def perturbation(lever_frac=None, window=0.1):
+        over = {} if lever_frac is None else {"K_COLLISION_LEVER_FRAC": lever_frac}
+        p = clone_params(params, **over)
+        pp = dict(props)
+        pp["com_height_ratio"] = props["com_height_ratio"] * 2.0
+        launch = {"x": 0.0, "y": 0.0, "vx": 650.0, "spin_rpm": 3000.0}
+        traj = battle.simulate_battle([{"id": "A", "props": pp, "launch": launch}],
+                                      p, t_max=10.0)
+        evs = traj.get("wall_strikes", [])
+        if not evs:
+            return None
+        steps = steps_of(traj)
+        t0 = evs[0]["t"]
+        before = [s["lean"] for s in steps if t0 - window <= s["t"] < t0]
+        after = [s["lean"] for s in steps if t0 <= s["t"] <= t0 + window]
+        if not before or not after:
+            return None
+        return (sum(after) / len(after)) - (sum(before) / len(before))
+
+    d_on = perturbation()
+    d_off = perturbation(lever_frac=0.0)
+    if d_on is None or d_off is None:
+        return {"pass": False, "why": "a run produced no wall strike"}
+
+    passed = d_on > math.radians(0.5) and d_on > d_off + math.radians(0.3)
+    return {"pass": passed, "d_on_deg": math.degrees(d_on), "d_off_deg": math.degrees(d_off)}
+
+
 # --------------------------------------------------------------------------
 # Anti-gaming self-tests
 # --------------------------------------------------------------------------
@@ -204,14 +254,15 @@ def score(props_path, params_path):
     # window after paying the dish-climb energy cost — with the stadium in
     # the physics model, reaching the rim from center costs G*z(R_BOWL), so
     # launch speeds are physics-rescaled vs the flat-plane era). Re-tuned
-    # 2026-07-06 for the larger/shallower resize (R_BOWL 80->160): the
-    # strike window is now a narrow band (610-670, 700-760 mm/s tested;
-    # below it the launch never crests the now much-longer climb inside
-    # t_max, above it arrival speed already exceeds WALL_CLIMB_MM_S) rather
-    # than the old wide-open range, because K_GRV_DAMP's rolling-resistance
-    # decay compounds over roughly double the distance/time to the rim.
+    # 2026-07-11 for the rigid-body engine (Phase 1a): real lean/precession
+    # dynamics (replacing the old wobble heuristic) feed contact_tilt_factor's
+    # grip and a_tip_of's contact lever, shifting how fast the top climbs the
+    # dish — the strike window narrowed to ~620-680 mm/s (was 610-670,
+    # 700-760 under the old heuristic); 650 sits centered in the new band
+    # (below it the launch never crests the climb inside t_max, above it
+    # arrival speed already exceeds WALL_CLIMB_MM_S).
     strike_traj = run(props, clone_params(params),
-                      {"x": 0.0, "y": 0.0, "vx": 610.0, "spin_rpm": 3000.0},
+                      {"x": 0.0, "y": 0.0, "vx": 650.0, "spin_rpm": 3000.0},
                       t_max=10.0)
     # hard approach -> must still ring out
     hard_traj = run(props, clone_params(params),
@@ -230,8 +281,9 @@ def score(props_path, params_path):
     r3 = crit3_restitution(strike_traj)
     r4 = crit4_ringout_reachable(hard_traj)
     r5 = crit5_noop_inside(noop_a, noop_b)
+    r6 = crit6_transverse_torque(props, params)
 
-    results = [r1, r2, r3, r4, r5]
+    results = [r1, r2, r3, r4, r5, r6]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 56
@@ -258,10 +310,15 @@ def score(props_path, params_path):
               f"max_r={r5['max_r']:.1f}mm strikes={r5['strikes']}")
     else:
         print(f"{tag(r5)} 5. No-op inside bowl ({r5.get('why')})")
+    if "d_on_deg" in r6:
+        print(f"{tag(r6)} 6. Transverse torque  on={r6['d_on_deg']:.2f}deg  "
+              f"off={r6['d_off_deg']:.2f}deg  (2x COM)")
+    else:
+        print(f"{tag(r6)} 6. Transverse torque  ({r6.get('why')})")
     print("━" * w)
-    verdict = "PASS" if n_pass == 5 else f"{n_pass}/5 PASS"
+    verdict = "PASS" if n_pass == len(results) else f"{n_pass}/{len(results)} PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 5
+    return n_pass == len(results)
 
 
 def main():

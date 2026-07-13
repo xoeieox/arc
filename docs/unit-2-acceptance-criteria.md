@@ -68,6 +68,18 @@ cross-check). PASS if the lighter body's
 post-collision speed change exceeds the heavier body's by at least 25% (heavier bodies
 resist knockback more) — same shape as Unit 1's criterion 4/5, applied to collision.
 
+**6. COM-height battle-liability (added 2026-07-11, rigid-body port Phase 1b).**
+A taller/heavier COM is more gyroscopically stable in SOLO mode (no perturbation to
+destabilize it — see `docs/solo-mode-acceptance-criteria.md`'s explicit exclusion of a
+COM-height-topple criterion for exactly this reason), but the same height becomes a
+liability once a collision knocks the top off its spin axis. Controlled same-body test
+(only `com_height_ratio` scaled 1x vs 2x, mass/inertia/contour held fixed — isolates the
+one variable, same pattern as the old `score.py`'s sub-sim criteria): PASS if the 2x-COM
+body picks up >=10% more lean in the 0.3s after an identical head-on hit than the 1x
+baseline, AND re-running the 2x case with the new transverse-torque mechanism's
+off-switch (`K_COLLISION_LEVER_FRAC=0`) shows >=20% less perturbation than with it on —
+proving the effect traces to the new contact-point torque, not an unrelated confound.
+
 ---
 
 ## Anti-gaming self-test (run first, before scoring anything real)
@@ -164,3 +176,45 @@ honestly refit rather than just re-run (the expected outcome per the handoff):
   unchanged.
 
 All 5 criteria + self-tests pass at the final configuration, as do the other 7 gates.
+
+## Changelog — 2026-07-11: rigid-body port Phase 1b (contact-point torque)
+
+`_resolve_contact`'s existing normal (`J`) + tangential (`Jt`) impulse — unchanged, still
+applied to `vx_imp`/`vy_imp` exactly as before — now ALSO produces a transverse (off-axis)
+angular impulse: `dL = r_lever x J_vec` at each body's own 3D lever arm from COM to the
+contact point (horizontal: the existing contact radius; vertical: `+h_tip` above COM,
+`K_COLLISION_LEVER_FRAC` in `params.py`, same `h_tip = com_hr * r_max` scale already used
+and gated for solo-mode ground-contact torque), `dOmega = I^-1 . dL` in the body's own
+principal frame. This is what lets a hit knock a top's spin axis off-kilter (lean/nutation)
+— previously impossible, since collision only ever touched planar velocity and scalar
+Z-spin. Only the transverse (X,Y body-frame) components are applied; the Z-axis component
+of `r x J_vec` is deliberately dropped to avoid double-counting against the existing
+gear-mesh spin-steal/lobe-drain mechanisms, which already move angular momentum along the
+spin axis via their own gated, budget-based formula — this addition touches a degree of
+freedom (transverse omega) nothing else in `_resolve_contact` reads or writes.
+
+The exact vertical-lever-arm convention (`+h_tip`, mirroring the ground tip's `-h_tip` on
+the opposite side of COM) is a first-pass calibration choice, not a measured constant —
+the sim has no real 3D contact-height data (`r_env`'s contour is a top-down, Z-collapsed
+projection by design; see CLAUDE.md's Tier-0 changelog). `K_COLLISION_LEVER_FRAC` (default
+1.0) is the tunable dial if this needs adjusting once played.
+
+Direct measurement confirmed the mechanism works in the intended direction (owner's stated
+hypothesis: solo mode rewards a tall/heavy COM with genuine stability, but battle punishes
+it once knocked off-axis) — but ONLY in a controlled, single-variable test. A raw
+cross-reference check (real PagodaCalm vs THE FIST) showed the OPPOSITE direction at
+first, because THE FIST's much larger absolute mass/inertia (a confound: bigger/heavier
+designs resist ANY perturbation more, independent of COM ratio) outweighs its higher COM
+ratio. This is real, physically honest behavior, not a bug — it's why criterion 6 isolates
+`com_height_ratio` alone (mass/inertia/contour held fixed) rather than comparing the two
+Tier-0 references directly. Caveat: this isolates the PROPS-DICT FIELD, not a fully
+physically-independent DOF — a real body with 2x the COM height would also carry a
+different (larger) transverse inertia tensor that resists the new torque more, which the
+synthetic scaling doesn't touch, likely inflating the measured margins vs. a truly
+self-consistent redesign. The qualitative direction is the load-bearing claim; margins are
+set with room to spare for that inflation.
+
+All 6 criteria + self-tests pass at the final configuration, as do the other 12 gates
+(`score_rigidbody.py`, `score_solo.py`, `score_wall.py`, `score_drive.py`,
+`score_stadium.py`, `score_box_stadium.py`, `score_match.py`, `score_builder.py`,
+`score_stats.py`, `score_card.py`, `score_tuning.py`, and the frozen `score.py`).

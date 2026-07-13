@@ -1,12 +1,26 @@
 """sim/score_solo.py — solo sim mode gate: score arc_pipeline.py's "solo" mode
 + match.py's decide_solo_result against docs/solo-mode-acceptance-criteria.md.
-Mirrors score_wall.py's format: [PASS]/[FAIL] lines, exit 0 iff all 5 pass.
+Mirrors score_wall.py's format: [PASS]/[FAIL] lines, exit 0 iff all 10 pass.
 
 The failure this exists to prevent: a one-body "watch it play out" mode with
 no opponent has no natural "win/lose" decider — bolting one on carelessly
 (e.g. reusing the two-body decide_result, or re-deriving death causes instead
 of trusting the engine) risks reporting the wrong terminal state, or silently
 diverging from the physics real matches/previews run.
+
+Criteria 1-5 are pipeline plumbing (unaffected by the physics engine).
+Criteria 6-10 (added 2026-07-11, Phase 1a of the rigid-body port) re-express
+the old Unit-1 heuristic-model behavior contracts (sim/score.py's 5 criteria)
+against battle.py's real Euler-equations engine — NOT a straight port, since
+two of the old assumptions don't survive real physics (see crit9's docstring
+for I_spin/orbit, and crit8's for why topple is now growth-based rather than
+an absolute degree threshold). Deliberately excludes a COM-height-topple
+criterion: per direct owner clarification, "taller COM topples sooner" is a
+BATTLE-perturbation property (destabilization from a collision/wall knock),
+not a solo-mode one — a solo top with no perturbation genuinely should spin
+longer/more stably the taller/heavier its COM, the opposite direction. That
+property belongs in Phase 1b's collision-port gate, once there's an actual
+perturbation to test recovery from.
 
 Usage:
     python sim/score_solo.py [--props props.json] [--props-b props_ref_b.json]
@@ -15,6 +29,7 @@ Usage:
 import sys
 import os
 import json
+import math
 import argparse
 import importlib.util
 
@@ -33,6 +48,14 @@ def _load(name, path):
 battle = _load("battle", os.path.join(SIM_DIR, "battle.py"))
 match_mod = _load("match", os.path.join(SIM_DIR, "match.py"))
 pipeline = _load("arc_pipeline", os.path.join(SIM_DIR, "arc_pipeline.py"))
+telemetry = _load("telemetry", os.path.join(SIM_DIR, "telemetry.py"))
+
+# Standard launch used by all physics criteria (6-10): moderate power, a
+# real aim angle (not straight-line) so orbit/drift is exercised, 8000 rpm
+# (the competitive-play default — see Main.gd's spin slider default).
+STANDARD_AIM_DEG = 20.0
+STANDARD_POWER_MM_S = 100.0
+STANDARD_SPIN_RPM = 8000.0
 
 
 # --------------------------------------------------------------------------
@@ -195,6 +218,188 @@ def crit5_telemetry_integration(props_path):
 
 
 # --------------------------------------------------------------------------
+# Physics criteria (6-10) shared helpers
+# --------------------------------------------------------------------------
+def _run_solo(props, params, i_spin_scale=1.0, t_max=300.0):
+    p = dict(props)
+    if i_spin_scale != 1.0:
+        p["I_spin"] = p["I_spin"] * i_spin_scale
+    aim = math.radians(STANDARD_AIM_DEG)
+    launch = {"x": 0.0, "y": 0.0,
+              "vx": STANDARD_POWER_MM_S * math.cos(aim),
+              "vy": STANDARD_POWER_MM_S * math.sin(aim),
+              "spin_rpm": STANDARD_SPIN_RPM, "spin_dir": 1.0}
+    return battle.simulate_battle([{"id": "A", "props": p, "launch": launch}],
+                                  params, t_max=t_max)
+
+
+def _alive_steps(traj):
+    return [s for s in traj["steps"] if s["body_id"] == "A" and s["alive"]]
+
+
+def _t_half(steps):
+    """First t at which |spin| has dropped to half its launch value."""
+    if not steps:
+        return None
+    half = abs(steps[0]["spin"]) / 2.0
+    for s in steps:
+        if abs(s["spin"]) <= half:
+            return s["t"]
+    return None
+
+
+def crit6_orbits_drift(props_path, params_path):
+    """The top moves; it doesn't sit still. Mirrors the old heuristic
+    model's orbit check (sim/score.py's _crit1_orbits) unchanged — mean
+    radius and radial spread are geometry facts about "did it travel",
+    independent of which engine computed the trajectory."""
+    with open(props_path) as f:
+        props = json.load(f)
+    params = match_mod.load_params(params_path)
+    steps = _alive_steps(_run_solo(props, params))
+    rs = [math.hypot(s["x"], s["y"]) for s in steps]
+    mean_r = sum(rs) / len(rs)
+    std_r = (sum((r - mean_r) ** 2 for r in rs) / len(rs)) ** 0.5
+    passed = mean_r > 8.0 and std_r > 3.0
+    return {"pass": passed, "mean_r": mean_r, "std_r": std_r}
+
+
+def crit7_spin_decay_bounded(props_path, params_path):
+    """Spin decays measurably — neither an instant crash to zero nor frozen
+    forever — and the decay completes well before death, not right at the
+    boundary. The old heuristic's absolute 10-90s half-life band (sim/
+    score.py's _crit2_spin_decay) does NOT carry over: real aerodynamic
+    drag torque calibrated so both Tier-0 references die inside T_MAX=300s
+    (K_DRAG_RESID=6e-4, params.py) lands t_half around 2-3s — the SAME drag
+    coefficient governs decay rate and total lifetime together
+    (t_critical ~= 46*t_half is a real constraint for this design, not an
+    independent tunable), so a fast half-life alongside a slow death is the
+    honest physical result, not a bug. Bound: t_half must be real (>0.1s,
+    ruling out a one-step numerical collapse) and complete well within the
+    lifetime (<=50% of death_t) rather than lingering to the very end."""
+    with open(props_path) as f:
+        props = json.load(f)
+    params = match_mod.load_params(params_path)
+    traj = _run_solo(props, params)
+    steps = _alive_steps(traj)
+    t_half = _t_half(steps)
+    body = traj["bodies"]["A"]
+    death_t = body.get("death_t") or params.T_MAX
+    passed = t_half is not None and 0.1 <= t_half <= 0.5 * death_t
+    return {"pass": passed, "t_half": t_half, "death_t": body.get("death_t")}
+
+
+def crit8_destabilizes(props_path, params_path):
+    """The top eventually dies within T_MAX — it doesn't spin forever — and
+    exhibits real, non-frozen dynamics on the way there: lean rises during
+    an initial settling transient then genuinely SETTLES (decays from its
+    early peak) as spin bleeds off, rather than sitting at a constant
+    wobble amplitude the whole time.
+
+    Reframed 2026-07-13 after fixing a real sign bug in the gravity-
+    precession torque (see docs/rigidbody-acceptance-criteria.md's
+    changelog — found via playtest feedback that orbital/precession
+    direction looked wrong, traced to _rotational_torque computing the
+    negative of the physically correct torque). The OLD criterion here
+    asserted the opposite — that lean GROWS toward death — which was true
+    under the buggy (backwards-precessing) physics but is no longer true
+    at all under the fix: both Tier-0 references now consistently show
+    lean peaking early (~6-8deg by ~10% of life) then monotonically
+    settling to a small value (~1.5-2.7deg) by death, always via sleep_out.
+    This settle-then-sleep pattern is the textbook "sleeping top" effect —
+    a real spinning top becomes MORE gyroscopically stable as nutation
+    damps out, before finally toppling once spin can no longer sustain it
+    — genuinely better physics than the old (inverted) behavior, not a
+    regression. The invariant worth gating is now "does it settle" (peak
+    lean occurs early and materially exceeds the late-life value), not
+    "does it grow"."""
+    with open(props_path) as f:
+        props = json.load(f)
+    params = match_mod.load_params(params_path)
+    traj = _run_solo(props, params)
+    body = traj["bodies"]["A"]
+    death_t = body.get("death_t")
+    steps = _alive_steps(traj)
+    if not steps:
+        return {"pass": False, "death_t": death_t}
+    half = max(len(steps) // 2, 1)
+    q = max(len(steps) // 4, 1)
+    peak_lean = max(s["lean"] for s in steps[:half])
+    lean_last = sum(s["lean"] for s in steps[-q:]) / q
+    passed = (death_t is not None and death_t < params.T_MAX
+              and lean_last < peak_lean * 0.5)
+    return {"pass": passed, "death_t": death_t,
+            "peak_lean_deg": math.degrees(peak_lean),
+            "lean_last_deg": math.degrees(lean_last)}
+
+
+def crit9_ispin_decay_response(props_path, params_path):
+    """Higher I_spin makes the top more gyroscopically stable — reframed
+    from the old heuristic's "tighter orbit" claim (sim/score.py's
+    _crit4_ispin_response), which does NOT hold under real physics: orbit
+    radius here is dominated by the bit-tip Coulomb drive (its own scored
+    unit, docs/drive-acceptance-criteria.md) converting spin into
+    translational travel, not by gyroscopic precession the way the old
+    heuristic's `orbit_omega ~ lean/(I*spin)` formula assumed — measured, a
+    3x I_spin body's mean orbit radius barely moves (ratio 0.983, nowhere
+    near a "tighter" 0.90 threshold). What real physics DOES guarantee
+    directly, as a first-order relationship rather than an emergent one:
+    k_drag_scale = mass/I_spin multiplies the aero drag torque in
+    _rotational_torque, so 3x I_spin is measured as ~3x slower spin decay
+    (t_half 1.96s -> 5.92s). Threshold (2x) sits comfortably below the
+    measured ~3x for headroom without asserting exact proportionality."""
+    with open(props_path) as f:
+        props = json.load(f)
+    params = match_mod.load_params(params_path)
+    t_half_base = _t_half(_alive_steps(_run_solo(props, params)))
+    t_half_high = _t_half(_alive_steps(_run_solo(props, params, i_spin_scale=3.0)))
+    if t_half_base is None or t_half_high is None:
+        return {"pass": False, "t_half_base": t_half_base, "t_half_high": t_half_high}
+    passed = t_half_high >= t_half_base * 2.0
+    return {"pass": passed, "t_half_base": t_half_base, "t_half_high": t_half_high,
+            "ratio": t_half_high / t_half_base}
+
+
+def crit10_energy_honesty(props_path, params_path):
+    """Total mechanical energy never manufactures itself outside the wall
+    zone (a conservative spring, excluded same as score_stadium.py's
+    crit5): rotational (now the real I1/I2/I3 tensor + wx/wy/spin, via the
+    shared telemetry.mech_energy helper both this gate and
+    score_stadium.py's crit5 use — one source of truth for what "energy"
+    means post rigid-body-port) + translational + gravitational PE on the
+    dish. Bounded per-step rise (same step_tol as score_stadium.py's crit5
+    — a dish_slope() modeling approximation, not a bug) and net loss over
+    the run (end <= start)."""
+    with open(props_path) as f:
+        props = json.load(f)
+    params = match_mod.load_params(params_path)
+    traj = _run_solo(props, params)
+    body = traj["bodies"]["A"]
+    arena = traj.get("arena", {})
+    r_bowl = arena.get("R_bowl_mm", 80.0)
+    steps = _alive_steps(traj)
+    prev = None
+    worst = 0.0
+    e_first = e_last = None
+    for s in steps:
+        r = math.hypot(s["x"], s["y"])
+        if r > r_bowl - 1.0:
+            prev = None
+            continue
+        e = telemetry.mech_energy(s, body, arena)
+        if e_first is None:
+            e_first = e
+        e_last = e
+        if prev is not None:
+            worst = max(worst, (e - prev) / max(prev, 1e-9))
+        prev = e
+    if e_first is None:
+        return {"pass": False, "why": "no in-bowl steps"}
+    passed = worst <= 0.01 and e_last <= e_first
+    return {"pass": passed, "worst_step_rise": worst, "E_start": e_first, "E_end": e_last}
+
+
+# --------------------------------------------------------------------------
 # Main scorer
 # --------------------------------------------------------------------------
 def score(props_path, props_b_path, params_path):
@@ -205,9 +410,15 @@ def score(props_path, props_b_path, params_path):
     r3 = crit3_physics_parity(props_path, params_path)
     r4 = crit4_no_regression(props_path, props_b_path)
     r5 = crit5_telemetry_integration(props_path)
+    r6 = crit6_orbits_drift(props_path, params_path)
+    r7 = crit7_spin_decay_bounded(props_path, params_path)
+    r8 = crit8_destabilizes(props_path, params_path)
+    r9 = crit9_ispin_decay_response(props_path, params_path)
+    r10 = crit10_energy_honesty(props_path, params_path)
 
-    results = [r1, r2, r3, r4, r5]
+    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10]
     n_pass = sum(1 for r in results if r["pass"])
+    n_total = len(results)
 
     w = 56
     print("\nSOLO MODE SCORE REPORT")
@@ -221,10 +432,20 @@ def score(props_path, props_b_path, params_path):
     print(f"{tag(r4)} 4. No regression         preview_ok={r4['preview_ok']} match_ok={r4['match_ok']}")
     print(f"{tag(r5)} 5. Telemetry integration parked={r5['parked_fraction']} "
           f"wall_zone={r5['wall_zone_time_fraction']}")
+    print(f"{tag(r6)} 6. Orbits/drift          mean_r={r6['mean_r']:.1f}mm std_r={r6['std_r']:.1f}mm")
+    t_half_str = f"{r7['t_half']:.2f}s" if r7['t_half'] is not None else "never"
+    print(f"{tag(r7)} 7. Spin decay bounded    t_half={t_half_str} death_t={r7['death_t']}")
+    print(f"{tag(r8)} 8. Settles (sleeping-top) peak {r8['peak_lean_deg']:.1f}->{r8['lean_last_deg']:.1f}deg "
+          f"death_t={r8['death_t']}")
+    r9_str = (f"t_half {r9['t_half_base']:.2f}->{r9['t_half_high']:.2f}s ratio={r9['ratio']:.2f}"
+              if r9.get('ratio') is not None else "t_half missing")
+    print(f"{tag(r9)} 9. I_spin decay response {r9_str}")
+    print(f"{tag(r10)} 10. Energy honesty        worst step +{r10.get('worst_step_rise', 1):.2e} "
+          f"(end<=start)")
     print("━" * w)
-    verdict = "PASS" if n_pass == 5 else f"{n_pass}/5 PASS"
+    verdict = "PASS" if n_pass == n_total else f"{n_pass}/{n_total} PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 5
+    return n_pass == n_total
 
 
 def main():

@@ -260,6 +260,79 @@ def crit4_contour_sensitivity(props_a, props_b, params, scenario):
     return {"pass": best > 0.15, "max_rel_diff": best, "diffs": diffs}
 
 
+def crit6_com_height_liability(props_a, params):
+    """Battle-perturbation hypothesis (direct owner request, rigid-body port
+    Phase 1b, 2026-07-11): a taller/heavier COM is more STABLE in solo mode
+    (see score_solo.py's docs — nothing to knock it off axis), but the same
+    height becomes a liability once knocked off-axis by a hit — it takes
+    more lean perturbation from an equal-force strike. Controlled same-body
+    test (only com_height_ratio scaled 1x vs 2x; mass/I_diag/contour held
+    fixed, mirroring sim/score.py's old isolate-one-variable sub-sim
+    pattern) against an identical fixed opponent, head-on: the 2x-COM body
+    picks up measurably more lean in the 0.3s after first contact.
+
+    A raw cross-reference check (real Tier-0 A vs B) does NOT isolate this:
+    measured directly, THE FIST's larger mass/inertia (a confound, not the
+    COM-ratio effect) dominates and makes it look MORE stable despite its
+    higher COM ratio — real, and consistent with genuine physics (absolute
+    size/inertia matters too), but not what this criterion is testing.
+
+    Caveat (this test isolates the PROPS-DICT FIELD, not a fully
+    physically-independent DOF): a real body with 2x the COM height would
+    also carry a different transverse inertia tensor (mass redistributed
+    farther from the base resists the new torque more), which this
+    synthetic scaling doesn't touch — I_diag stays fixed while only the
+    lever arm (h_tip ~ com_hr) grows. That likely inflates the measured
+    margins vs. what a truly self-consistent redesign would show. The
+    qualitative direction (taller COM -> more battle perturbation) is still
+    the thing being asserted, and margins below are set well clear of the
+    threshold specifically to leave room for that inflation.
+
+    Mechanism-attribution self-test: re-running the 2x-COM case with
+    K_COLLISION_LEVER_FRAC=0 (the new transverse-torque mechanism's
+    off-switch) must show substantially LESS perturbation than the
+    mechanism left on — proving the effect traces to the new contact-point
+    torque, not some other confound (e.g. the collision also moves the body
+    to a new dish position, which mildly perturbs lean via the pre-existing
+    solo-mode ground-contact torque regardless of this mechanism — real,
+    but small, and the margin below is set well clear of that background)."""
+    def perturbation(com_scale, lever_frac=None):
+        pA = dict(props_a)
+        pA["com_height_ratio"] = props_a["com_height_ratio"] * com_scale
+        pB = dict(props_a)
+        over = {} if lever_frac is None else {"K_COLLISION_LEVER_FRAC": lever_frac}
+        p = clone_params(params, **over)
+        specs = [
+            {"id": "A", "props": pA, "launch": {"x": -40.0, "y": 0.0, "vx": 300.0,
+                                                 "vy": 0.0, "spin_rpm": 8000.0, "spin_dir": 1.0}},
+            {"id": "B", "props": pB, "launch": {"x": 40.0, "y": 0.0, "vx": -300.0,
+                                                 "vy": 0.0, "spin_rpm": 8000.0, "spin_dir": -1.0}},
+        ]
+        traj = battle.simulate_battle(specs, p, t_max=5.0)
+        evs = traj.get("collisions", [])
+        if not evs:
+            return None
+        t0 = evs[0]["t"]
+        steps = [s for s in traj["steps"] if s["body_id"] == "A"]
+        before = [s["lean"] for s in steps if t0 - 0.3 <= s["t"] < t0]
+        after = [s["lean"] for s in steps if t0 <= s["t"] <= t0 + 0.3]
+        if not before or not after:
+            return None
+        return (sum(after) / len(after)) - (sum(before) / len(before))
+
+    d_base = perturbation(1.0)
+    d_high = perturbation(2.0)
+    d_high_off = perturbation(2.0, lever_frac=0.0)
+    if d_base is None or d_high is None or d_high_off is None:
+        return {"pass": False, "why": "a run produced no collision"}
+
+    liability_ok = d_high > d_base * 1.10
+    mechanism_ok = d_high > d_high_off * 1.20
+    return {"pass": liability_ok and mechanism_ok,
+            "d_base_deg": math.degrees(d_base), "d_high_deg": math.degrees(d_high),
+            "d_high_off_deg": math.degrees(d_high_off)}
+
+
 def crit5_mass_asymmetry(props_a, props_b, params):
     """Symmetric head-on: lighter body's post-collision speed change must
     exceed the heavier body's by >= 25%."""
@@ -367,8 +440,9 @@ def score(props_a_path, props_b_path, params_path, traj_out=None):
     r3 = crit3_no_interpenetration(traj, r_envs)
     r4 = crit4_contour_sensitivity(props_a, props_b, params, scenario)
     r5 = crit5_mass_asymmetry(props_a, props_b, params)
+    r6 = crit6_com_height_liability(props_a, params)
 
-    results = [r1, r2, r3, r4, r5]
+    results = [r1, r2, r3, r4, r5, r6]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 52
@@ -399,10 +473,15 @@ def score(props_a_path, props_b_path, params_path, traj_out=None):
         print(f"{tag(r5)} 5. Mass asymmetry    dv_light/dv_heavy = {r5['ratio']:.2f}  (need >=1.25)")
     else:
         print(f"{tag(r5)} 5. Mass asymmetry    ({r5.get('why')})")
+    if "d_base_deg" in r6:
+        print(f"{tag(r6)} 6. COM-height liability  1x->{r6['d_base_deg']:.2f}deg  "
+              f"2x->{r6['d_high_deg']:.2f}deg  2x(off)->{r6['d_high_off_deg']:.2f}deg")
+    else:
+        print(f"{tag(r6)} 6. COM-height liability  ({r6.get('why')})")
     print("━" * w)
-    verdict = "PASS" if n_pass == 5 else f"{n_pass}/5 PASS"
+    verdict = "PASS" if n_pass == len(results) else f"{n_pass}/{len(results)} PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 5
+    return n_pass == len(results)
 
 
 def main():

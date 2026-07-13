@@ -1,8 +1,10 @@
 # Stadium Wall Recoil — Acceptance Criteria
 
-Gate: `sim/score_wall.py` (exit 0 iff all five criteria pass). Thresholds are
+Gate: `sim/score_wall.py` (exit 0 iff all six criteria pass). Thresholds are
 a starting proposal (mirroring the handoff sketch in
 `docs/handoff-render-assembly-and-stadium-contact.md` §3), not settled physics.
+Criterion 6 (added 2026-07-12, rigid-body port Phase 1c) verifies the
+transverse-torque mechanism described in that phase's changelog below.
 
 ## The failure this exists to prevent
 
@@ -52,6 +54,12 @@ discrete strike:
 5. **No-op inside bowl** — a near-center body (needle tip, quiet launch, 30s)
    produces byte-identical trajectories under different `WALL_RESTITUTION`
    values and records zero strikes.
+6. **Transverse torque** (added 2026-07-12) — a wall strike measurably knocks
+   the top's spin axis off-kilter, not just its radial velocity/Z-spin; see
+   the changelog below for the full derivation and why the test scales
+   `com_height_ratio` rather than comparing mechanism-on/off directly at
+   baseline (the default scenario's own pre-strike lean drift swamps a
+   direct comparison at that scale).
 
 ## Landed numbers (2026-07-03, WALL_RESTITUTION=0.45, STRIKE_MIN=20,
 CLIMB=300, SPIN_SCRUB=0.2, SCRUB_CAP=0.05)
@@ -88,3 +96,45 @@ mm/s); hard ring-out stays 900 mm/s (still cleanly rings out). Re-landed
 numbers: strike v_r 116 -> 54 mm/s inward, KE 350640 -> 115823 (67% lost),
 spin 308.6 -> 306.8; hard approach ring_out at t=0.24s; no-op unchanged
 (max_r=24.9mm, strikes=0). All 5 criteria pass.
+
+## Changelog — 2026-07-11/12: rigid-body port (strike-speed recalibration,
+## then Phase 1c contact-point torque)
+
+**2026-07-11 (Phase 1a):** real lean/precession dynamics (replacing the old
+wobble heuristic) feed `contact_tilt_factor`'s grip and `a_tip_of`'s contact
+lever, shifting how fast a top climbs the dish enough to narrow the strike
+window to ~620-680 mm/s (was 610-670/700-760). Moderate-strike launch speed
+rescaled 610 -> 650 mm/s (centered in the new band); no criteria semantics
+changed. All 5 criteria pass (`sim/score_wall.py`).
+
+**2026-07-12 (Phase 1c):** the wall recoil impulse (magnitude `J_wall`,
+already computed for the existing radial reflection + budgeted spin-scrub)
+now ALSO produces a transverse (off-axis) angular impulse, applied at a 3D
+lever arm from COM to the wall-contact point — exactly the same mechanism
+`docs/unit-2-acceptance-criteria.md`'s Phase 1b changelog added for
+top-vs-top collisions (see that doc for the full derivation and the
+`K_COLLISION_LEVER_FRAC` dial, reused here unchanged — one "how far above
+COM does a side impact land" convention for both hit types). This is what
+lets a hard rim strike ALSO knock a top's spin axis off-kilter, not just
+scrub spin and bounce it back. Only transverse (X,Y body-frame) components
+are applied; the Z-axis stays with the existing budgeted spin-scrub, same
+double-counting rationale as the collision port. All 5 (pre-existing)
+criteria still pass unchanged (energy-loss KE shifted by <0.03%, a
+second-order feedback effect of lean now influencing subsequent-substep
+contact geometry — not a regression).
+
+A 6th criterion (`crit6_transverse_torque`) was added the same session,
+after a Phase 1c review flagged that — despite being documented as "the
+SAME pattern" as collision — the wall port had no equivalent gate,
+only manual verification. Directly comparing mechanism-on vs off at the
+default (1x COM) scenario is too noisy to gate on: the moderate-strike
+launch travels for ~1s before reaching the wall, and by then background
+lean drift from ordinary solo dynamics (unrelated to this mechanism) is
+the same order of magnitude as the strike's own marginal contribution
+(measured on/off deltas: 1.38deg vs 1.40deg — no clean signal). Scaling
+`com_height_ratio` 1x/1.5x/2x on the identical launch (same controlled
+method as `score_collision.py`'s `crit6_com_height_liability`) isolates it
+cleanly regardless of that background — measured delta grows
+0.50->0.82->1.35deg — and re-running the 2x case with
+`K_COLLISION_LEVER_FRAC=0` collapses the delta to ~0.00deg, proving
+attribution. All 6 criteria pass.

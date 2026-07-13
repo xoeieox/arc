@@ -65,6 +65,12 @@ PARAM_SPECS = [
     _p("K_IMP_DAMP", "Collision & Recoil", 0.0, 5.0,
        "Floor-friction decay on knockback velocity (1/s). LOWER = recoil "
        "carries farther before the dish recaptures the top."),
+    _p("K_COLLISION_LEVER_FRAC", "Collision & Recoil", 0.0, 3.0,
+       "How much a hit knocks a top's spin axis off-kilter, not just its "
+       "position/spin speed — scales the vertical lever arm (above COM) "
+       "the impulse is assumed to act at. 0 = hits never destabilize lean "
+       "(pre-rigid-body-port behavior); higher = wobblier, more dramatic "
+       "hits, and taller-COM tops feel it more."),
 
     # ---- Tip Drive & Movement (how the bit converts spin into travel) ----
     _p("K_TIP_DRIVE", "Tip Drive & Movement", 0.0, 1.0,
@@ -75,7 +81,13 @@ PARAM_SPECS = [
        "glides without decelerating — raise for sluggish, grippy floors."),
     _p("TIP_SAT_MM", "Tip Drive & Movement", 0.1, 10.0,
        "Tip-radius half-saturation (mm): how quickly bigger contact patches "
-       "stop adding drive force."),
+       "stop adding drive force. Fallback for flat/rubber/unknown tips — "
+       "point/ball use their own fixed offset regardless of this dial."),
+    _p("TIP_SAT_EXP", "Tip Drive & Movement", 1.0, 2.5,
+       "Saturation curve sharpness. Higher = a needle-thin tip anchors much "
+       "harder (near-zero drive). Only affects point/ball tips — flat, "
+       "rubber, and unknown tips ignore this dial entirely (they use a "
+       "fixed exponent of 1.0), so it will show no effect on those bodies."),
     _p("TIP_DRIVE_BIAS_RAD", "Tip Drive & Movement", 0.0, 0.3,
        "Small outward steering bias on the drive direction (rad)."),
     _p("K_TIP_BITE", "Tip Drive & Movement", 0.0, 0.5,
@@ -143,12 +155,21 @@ PARAM_SPECS = [
        "Box stadium only: flat catch strip past the wall before ring-out."),
 
     # ---- Spin & Stamina (decay, wobble, death) ----
-    _p("K_DRAG_RESID", "Spin & Stamina", 0.0, 3.0e-4,
-       "Residual quadratic air/spin drag. Most decay comes from tip "
-       "Coulomb torque; this is the always-on remainder.", step=1e-6),
+    _p("K_DRAG_RESID", "Spin & Stamina", 0.0, 2.0e-3,
+       "Aerodynamic drag torque coefficient (rigid-body engine). This is "
+       "now the PRIMARY spin drain, not a residual remainder: tip Coulomb "
+       "friction's lever arm for spin-axis decay is just the tip's own "
+       "contact-patch radius (a few mm), far smaller than the COM-to-tip "
+       "height that dominates gravity/precession torque, so tip friction "
+       "alone barely drains spin. Range widened 2026-07-11 (Phase 1a of "
+       "the rigid-body port) for the recalibrated default (6e-4, was "
+       "1.5e-5 under the old heuristic model).", step=1e-6),
     _p("K_TIP_TORQUE", "Spin & Stamina", 0.0, 2.0,
-       "Tip friction torque gain — how fast floor contact drains spin. "
-       "The master stamina dial."),
+       "Legacy (2026-07-11): no longer drives spin decay directly — the "
+       "rigid-body engine's actual stamina dial is K_DRAG_RESID above. "
+       "This only feeds the alpha_tip_coeff trajectory metadata field, "
+       "read by score_drive.py's not-yet-ported energy-ledger formula "
+       "(Phase 1c)."),
     _p("SPIN_TOPPLE_RPM", "Spin & Stamina", 10.0, 800.0,
        "Spin floor (RPM): below this the top sleeps out."),
     _p("LEAN_TOPPLE_RAD", "Spin & Stamina", 0.2, 1.4,
@@ -173,6 +194,7 @@ BLOCKLIST = {
     "CONTACT_GATE_MARGIN_MM", "BETA_DEPEN", "LAMBDA_REG_MM_S", "G_MM_S2",
     "K_DRAG", "K_PREC", "K_PREC_ANG", "K_ORBIT_DAMP", "SPIN_0_RPM",
     "X0_MM", "WOBBLE_FREQ_HZ",
+    "SPIN_ROT_MAX_DEG_SINGLE", "N_SUB_SPIN_MAX",
 }
 
 

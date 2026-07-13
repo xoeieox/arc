@@ -423,7 +423,12 @@ func _build_setup_panel() -> void:
 	_setup_widgets["rpm"] = _add_slider(box, "Spin (RPM)", 0.0, 20000.0, 100.0)
 
 	var dir_check := CheckButton.new()
-	dir_check.text = "Reverse spin (CW)"
+	# Unchecked (default, spin_dir=+1.0) is already right/CW spin, matching
+	# the community default — checking this box is what gives left/CCW
+	# ("reverse"). The label previously claimed the opposite (said checking
+	# it gives CW), which was backwards from what spin_dir=+1's actual
+	# on-screen rotation direction is.
+	dir_check.text = "Reverse spin (left / CCW)"
 	box.add_child(dir_check)
 	_setup_widgets["dir"] = dir_check
 

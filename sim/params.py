@@ -42,9 +42,27 @@ G_MM_S2 = 9806.65            # gravity in mm/s^2 (calibration sheets' g)
 TIP_R_FLAT_DEFAULT_MM = 1.5  # default contact-patch radius (no measurable bit)
 TIP_R_CURV_DEFAULT_MM = 25.0 # default tip curvature radius (flat-ish)
 MU_TIP_DEFAULT = 0.135       # default tip friction (calibration mid tier)
-K_TIP_TORQUE = 0.6           # drain gain (explore 0.3-1.0): t_half stays 10-90s
-K_DRAG_RESID = 1.5e-5        # residual quadratic drag in battle.py (was K_DRAG;
-                             # the Coulomb term now carries most of the decay)
+K_TIP_TORQUE = 0.6           # (legacy) only feeds the "alpha_tip_coeff" trajectory
+                             # metadata field now — the rigid-body engine's spin
+                             # decay no longer uses this constant directly (see
+                             # K_DRAG_RESID below); retained for score_drive.py's
+                             # energy-ledger formula pending its own Phase 1c port
+K_DRAG_RESID = 6.0e-4        # aerodynamic drag torque coefficient, rigid-body
+                             # engine (sim/rigidbody.py + battle.py's
+                             # _rotational_torque). Re-derived 2026-07-11 for the
+                             # rigid-body rewrite — NOT the old scalar-model value.
+                             # Contact friction's lever arm for SPIN-axis decay is
+                             # just a_tip (a few mm, the tip contact-patch radius),
+                             # not the much larger COM-to-tip height that dominates
+                             # the gravity/precession torque, so tip friction alone
+                             # barely drains spin in the new model (it mainly damps
+                             # nutation) — aero drag now carries most of the decay,
+                             # the reverse of the old model's split. Calibrated by
+                             # direct measurement (both Tier-0 references, 8000 rpm
+                             # launch): lands PagodaCalm's death (sleep_out) at
+                             # ~126s, THE FIST's at ~184s — comfortably under
+                             # T_MAX=300s with margin, higher-I_spin design
+                             # genuinely outlasting the lighter one as intended.
 K_TIP_DRIVE = 0.12           # dimensionless drive gain (explore 0.05-0.2):
                              # drive accel = K * mu_tip * G * a_tip/(a_tip+SAT),
                              # Coulomb-bounded (<< mu*G). Sets cruise speed
@@ -53,7 +71,19 @@ K_TIP_DRIVE = 0.12           # dimensionless drive gain (explore 0.05-0.2):
 TIP_SAT_MM = 2.0             # a_tip half-saturation (mm): tip-size effect on
                              # drive force saturates instead of growing as
                              # a_tip^2 (a 4mm flat is faster than a needle,
-                             # not 100x faster)
+                             # not 100x faster). Per-tip-TYPE offsets
+                             # (point/ball) override this via
+                             # battle.py's TIP_SAT_MM_BY_TYPE; this value is
+                             # the fallback for flat/rubber/unknown.
+TIP_SAT_EXP = 1.6            # saturation curve sharpness (explore 1.0-2.5):
+                             # sat = (a_tip/(a_tip+SAT_MM))^EXP. At EXP=1 (old
+                             # behavior) a 0.4mm needle still got ~20% of full
+                             # drive; EXP>1 pushes small-a_tip sat toward 0
+                             # much faster while barely touching sat for
+                             # a_tip>=SAT_MM (flat/rubber, already near
+                             # saturation, ~unaffected). Added 2026-07-13
+                             # (playtest feedback: needle tips skated instead
+                             # of anchoring).
 K_TIP_DAMP = 0.3             # rolling-resistance damping on v_drv (1/s) — a
                              # spinning tip glides (slip is spin-dominated)
 TIP_DRIVE_BIAS_RAD = 0.05    # small outward bias; the dish now does the
@@ -202,6 +232,22 @@ BETA_DEPEN = 0.7           # positional de-penetration factor per substep
                            # (raised with the stadium model: downhill
                            # approaches collide harder, so overlap must
                            # resolve in fewer substeps)
+K_COLLISION_LEVER_FRAC = 1.0  # rigid-body port (Phase 1b, 2026-07-11): scales
+                           # the vertical lever arm a collision's normal+
+                           # tangential impulse is assumed to act at, above
+                           # each body's own COM — h_tip*this, where
+                           # h_tip=com_hr*r_max is the SAME COM-to-tip
+                           # vertical scale already used and gated for
+                           # solo-mode contact torque (_contact_point_body).
+                           # This is what lets a hit knock a top's spin axis
+                           # off-kilter (transverse angular impulse), not
+                           # just change its planar velocity/Z-spin — see
+                           # _resolve_contact's docstring for the full
+                           # derivation and why the height convention is a
+                           # first-pass calibration choice (unmeasured), not
+                           # authored geometry. 1.0 = the strike lands at the
+                           # ground-tip's mirror height above COM; tune down
+                           # for a subtler wobble, up for a more dramatic one.
 K_IMP_DAMP = 0.5           # impulse-velocity floor-friction decay (1/s) —
                            # lowered with the stadium model: a spinning top
                            # glides (tip slip is spin-dominated), and the dish
@@ -232,6 +278,21 @@ N_SUB_CONTACT_MAX = 2400   # hard ceiling on per-frame substeps: exactly covers
                            # cost bound if a scripted launch goes wilder)
 CONTACT_GATE_MARGIN_MM = 10.0  # broad-phase slack: gate on when surface gap <
                            # margin + both bodies' travel this frame
+
+# Spin-gated substep refinement (rigid-body engine, sim/rigidbody.py) — a
+# SEPARATE gate from CONTACT_ROT_MAX_DEG above, for a different reason: this
+# one bounds RK4 integration error in Euler's equations (the gyroscopic
+# coupling terms scale with spin), not contour-sampling aliasing during
+# contact. It fires on spin magnitude ALONE, independent of contact
+# proximity, so an isolated high-spin body gets substep refinement too
+# (today it gets none). Calibrated by direct measurement (sim/rigidbody.py
+# torque-free conservation check, PagodaCalm-scale asymmetric tensor,
+# 20,000 rpm): even 30 deg/substep holds energy/momentum drift under 1.4e-8
+# over 5s — RK4's local error is far more forgiving here than the contour
+# aliasing CONTACT_ROT_MAX_DEG guards against, so this bound is looser by
+# design, not an oversight.
+SPIN_ROT_MAX_DEG_SINGLE = 10.0  # max per-substep rotation, spin-gated only
+N_SUB_SPIN_MAX = 2000      # hard ceiling on per-frame spin-gated substeps
 
 # Simulation
 DT = 0.02
