@@ -364,6 +364,158 @@ def crit7_energy(r2, r5, r6):
             "worst_ledger_frac": worst_ledger}
 
 
+def _patch_integral(v_over_aw, n_r=120, n_t=240):
+    """Exact uniform-pressure spinning-patch Coulomb integral (deterministic
+    polar quadrature, a=1, w=1): returns (F_along_v / muN, tau_z / (muN*a))
+    for a patch translating at v while spinning — the ground truth the
+    Contensou-coupled Pade forms are pinned against."""
+    r = (np.arange(n_r) + 0.5) / n_r
+    t = (np.arange(n_t) + 0.5) * (2.0 * math.pi / n_t)
+    R, T = np.meshgrid(r, t)
+    x, y = R * np.cos(T), R * np.sin(T)
+    w = R  # polar area weight (r dr dtheta)
+    sx, sy = v_over_aw - y, x
+    m = np.hypot(sx, sy)
+    m[m < 1e-12] = 1e-12
+    wsum = np.sum(w)
+    fx = -np.sum(w * sx / m) / wsum
+    tau = np.sum(w * (-x * sy + y * sx) / m) / wsum
+    return fx, tau
+
+
+def crit9_coupling():
+    """Contensou coupling: the model's coupled Pade forms must match the
+    exact patch integral's asymptotes (small-slip lubrication slope, pure-
+    slide Coulomb limit, upright drilling magnitude) tightly and its
+    mid-range within 25% — and a_eff=0 must reduce exactly to the plain
+    point-Coulomb law (the sphere ladder's coupling-invariance)."""
+    geom = tc.make_tip(4.0, 4.0, COM_H)     # upright flat: a_eff = r_flat
+    a, wz = geom.r_flat, 300.0
+    aw = a * wz
+    mu, m = TOP_MU, TOP_M
+    muN = mu * m * G
+
+    # asymptotes (upright: lean=0 -> axis contact and w x r_c = 0, so the
+    # contact slip is exactly the imposed vx — clean 1D probes)
+    slope_model = (-tc.tip_torque_force(
+        rb.make_state(omega_body=(0, 0, wz), vx=0.02 * aw),
+        TOP_I, m, geom, mu, LAM)[1][0] / muN) / 0.02
+    fx_e, _ = _patch_integral(0.02)
+    slope_exact = -fx_e / 0.02
+    slope_err = abs(slope_model - slope_exact) / slope_exact
+
+    F_big = -tc.tip_torque_force(
+        rb.make_state(omega_body=(0, 0, wz), vx=50.0 * aw),
+        TOP_I, m, geom, mu, LAM)[1][0] / muN
+    big_err = abs(F_big - 1.0)
+
+    tau_up = -tc.tip_torque_force(
+        rb.make_state(omega_body=(0, 0, wz)),
+        TOP_I, m, geom, mu, LAM)[0][2] / (muN * a)
+    up_err = abs(tau_up - 2.0 / 3.0) / (2.0 / 3.0)
+
+    # mid-range band vs exact integral
+    worst_mid = 0.0
+    for ratio in (0.2, 0.4, 0.7, 1.0, 1.5, 2.0):
+        v = ratio * aw
+        st = rb.make_state(omega_body=(0, 0, wz), vx=v)
+        tau, F = tc.tip_torque_force(st, TOP_I, m, geom, mu, LAM)
+        fx_e, tau_e = _patch_integral(ratio)
+        worst_mid = max(worst_mid,
+                        abs((-F[0] / muN) - (-fx_e)) / max(-fx_e, 0.05),
+                        abs((-tau[2] / (muN * a)) - (-tau_e))
+                        / max(-tau_e, 0.05))
+
+    # a_eff = 0 reduces to plain point Coulomb (sphere invariance)
+    sph = tc.sphere_tip(SPH_R)
+    st = rb.make_state(omega_body=(0, 0, 200.0), vx=30.0)
+    _, F = tc.tip_torque_force(st, SPH_I_DIAG, SPH_M, sph, SPH_MU, LAM)
+    F_plain = -SPH_MU * SPH_M * G * 30.0 / math.sqrt(30.0 ** 2 + LAM ** 2)
+    point_err = abs(F[0] - F_plain) / abs(F_plain)
+
+    return {"pass": (slope_err < 0.05 and big_err < 0.01 and up_err < 0.01
+                     and worst_mid < 0.20 and point_err < 1e-12),
+            "slope_err": slope_err, "big_err": big_err, "up_err": up_err,
+            "worst_mid": worst_mid, "point_err": point_err}
+
+
+def crit8_battle_parity():
+    """battle.py's scalar hot-path port (_contact_torque_force) must match
+    this module's gated numpy reference (tip_torque_force) to floating-point
+    noise — the rigidbody.py "direct scalar port" convention, now gated so
+    the two can never drift apart silently. Compared with aero drag off and
+    grip=1 on random states; plus battle's one documented deviation (grip
+    scales the traction normal force N but NOT the gravity-pivot term) must
+    be an exact linear N-scaling, nothing else."""
+    try:
+        import battle
+    except ImportError:                                # pragma: no cover
+        from sim import battle
+
+    class _P:                       # minimal params stub: aero off
+        G_MM_S2 = G
+        LAMBDA_REG_MM_S = LAM
+        K_DRAG_RESID = 0.0
+        K_DRAG = 0.0
+        SPIN_0_RPM = 3000.0         # Body launch default (unused here)
+        A_PATCH_MAX_MM = 2.5        # non-default on purpose: proves battle
+                                    # threads the elastic-patch cap through
+
+    r_max, com_hr = 40.0, 0.2       # com_h = com_hr * r_max = 8.0 mm
+    tips = [(2.0, 0.0), (5.0, 0.5), (4.0, 4.0), (0.5, 0.2)]
+    rng = np.random.default_rng(20260719)
+    worst_tau, worst_f, worst_grip = 0.0, 0.0, 0.0
+    for r_curv, r_flat in tips:
+        props = {"total_mass_g": TOP_M, "I_spin": TOP_I[2],
+                 "com_height_ratio": com_hr,
+                 "r_env": [r_max] * 360,
+                 "tip_r_flat_mm": r_flat, "tip_r_curv_mm": r_curv,
+                 "mu_tip": TOP_MU}
+        body = battle.Body("A", props, {}, _P)
+        geom = tc.make_tip(r_curv, r_flat, com_hr * r_max)
+        for _ in range(50):
+            lean = rng.uniform(0.0, 0.6)
+            az = rng.uniform(0.0, 2.0 * math.pi)
+            q = np.array([math.cos(lean / 2.0),
+                          math.sin(lean / 2.0) * math.cos(az),
+                          math.sin(lean / 2.0) * math.sin(az), 0.0])
+            q = rb.quat_normalize(q)
+            omega = rng.uniform(-400.0, 400.0, size=3)
+            vx, vy = rng.uniform(-500.0, 500.0, size=2)
+
+            state = rb.make_state(q=q, omega_body=omega, vx=vx, vy=vy)
+            tau_ref, f_ref = tc.tip_torque_force(
+                state, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                a_patch_max=_P.A_PATCH_MAX_MM)
+
+            tau_b, fx, fy, _slip = battle._contact_torque_force(
+                tuple(q), tuple(omega), body, _P, 1.0, vx, vy)
+            scale_t = max(float(np.max(np.abs(tau_ref))), 1.0)
+            worst_tau = max(worst_tau, float(np.max(np.abs(
+                np.array(tau_b) - tau_ref))) / scale_t)
+            scale_f = max(float(np.max(np.abs(f_ref))), 1.0)
+            worst_f = max(worst_f, max(abs(fx - f_ref[0]),
+                                       abs(fy - f_ref[1])) / scale_f)
+
+            # grip deviation check: friction+drilling scale linearly with
+            # grip; the gravity-pivot term (grip-independent by design) is
+            # tau at grip=0 with zero velocity coupling
+            tau_g0, f0x, f0y, _ = battle._contact_torque_force(
+                tuple(q), tuple(omega), body, _P, 0.0, vx, vy)
+            tau_h, hx, hy, _ = battle._contact_torque_force(
+                tuple(q), tuple(omega), body, _P, 0.5, vx, vy)
+            pred = tuple(g0 + 0.5 * (t1 - g0)
+                         for g0, t1 in zip(tau_g0, tau_b))
+            worst_grip = max(
+                worst_grip,
+                max(abs(a - p) for a, p in zip(tau_h, pred)) / scale_t,
+                abs(hx - 0.5 * fx) / scale_f, abs(hy - 0.5 * fy) / scale_f,
+                abs(f0x) / scale_f, abs(f0y) / scale_f)
+    return {"pass": worst_tau < 1e-9 and worst_f < 1e-9 and worst_grip < 1e-9,
+            "worst_tau": worst_tau, "worst_f": worst_f,
+            "worst_grip": worst_grip}
+
+
 def convergence_note(r2):
     """Report-only: crit2a at dt/2 must barely move v_f."""
     sph = tc.sphere_tip(SPH_R)
@@ -443,9 +595,11 @@ def score():
     r5 = crit5_precession()
     r6 = crit6_shapes()
     r7 = crit7_energy(r2, r5, r6)
+    r8 = crit8_battle_parity()
+    r9 = crit9_coupling()
     dv = convergence_note(r2)
 
-    results = [r1, r2, r3, r4, r5, r6, r7]
+    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 74
@@ -472,12 +626,17 @@ def score():
           f"{r6['losses']['ball']*100:.2f}/{r6['losses']['flat']*100:.1f}%")
     print(f"{t(r7)} 7. Energy honesty  worst_band={r7['worst_band_frac']:.2f} "
           f"worst_ledger={r7['worst_ledger_frac']:.2f}  (fractions of tol)")
+    print(f"{t(r8)} 8. battle.py scalar-port parity  tau={r8['worst_tau']:.1e} "
+          f"F={r8['worst_f']:.1e} grip={r8['worst_grip']:.1e}  (need <1e-9)")
+    print(f"{t(r9)} 9. Contensou coupling vs patch integral  "
+          f"slope={r9['slope_err']:.3f} big={r9['big_err']:.3f} "
+          f"up={r9['up_err']:.1e} mid={r9['worst_mid']:.2f} (mid tol 0.20)")
     print(f"  note: crit2a dt/2 convergence shift = {dv:.3f} mm/s "
           f"(tol/4 = {0.01 * r2['a']['pred'] / 4:.3f})")
     print("━" * w)
-    verdict = "PASS" if n_pass == 7 else f"{n_pass}/7 PASS"
+    verdict = "PASS" if n_pass == 9 else f"{n_pass}/9 PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 7
+    return n_pass == 9
 
 
 def main():

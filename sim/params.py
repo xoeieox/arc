@@ -40,8 +40,26 @@ LEAN_TOPPLE_RAD = 0.65  # primary topple trigger: wobble_amp exceeds this angle 
 # below apply only when a combo has no measurable bit mesh (e.g. props_ref_b).
 G_MM_S2 = 9806.65            # gravity in mm/s^2 (calibration sheets' g)
 TIP_R_FLAT_DEFAULT_MM = 1.5  # default contact-patch radius (no measurable bit)
-TIP_R_CURV_DEFAULT_MM = 25.0 # default tip curvature radius (flat-ish)
+TIP_R_CURV_DEFAULT_MM = 8.0  # default tip curvature radius. Was 25.0 —
+                             # harmless under the old min()-lever heuristic,
+                             # but under Phase B's exact facet+cap solve a
+                             # curvature center ABOVE the COM (r_curv*cos(a_f)
+                             # > com_h, true at 25 mm for every Tier-0-scale
+                             # body) is literally a tippe-top: contact friction
+                             # PUMPS lean and the default-tip body flips itself
+                             # over in seconds — real physics, wrong default.
+                             # 8.0 keeps the effective pivot safely below the
+                             # COM for all realistic com heights.
 MU_TIP_DEFAULT = 0.135       # default tip friction (calibration mid tier)
+A_PATCH_MAX_MM = 1.0         # elastic load-patch cap on the spinning-patch
+                             # (Contensou) terms, mm (Phase B, 2026-07-19): the
+                             # geometric facet analyze.py measures is not the
+                             # load-BEARING patch — Hertzian flattening of a
+                             # plastic tip under ~0.5 N is sub-mm, so a 4+ mm
+                             # printed facet drills/lubricates like a ~1 mm
+                             # patch. Range ~0.3-3.0. A genuine calibration
+                             # dial: real spin-decay measurements (SwitchPro)
+                             # pin it in Phase C.
 K_TIP_TORQUE = 0.6           # (legacy) only feeds the "alpha_tip_coeff" trajectory
                              # metadata field now — the rigid-body engine's spin
                              # decay no longer uses this constant directly (see
@@ -248,7 +266,14 @@ K_COLLISION_LEVER_FRAC = 1.0  # rigid-body port (Phase 1b, 2026-07-11): scales
                            # authored geometry. 1.0 = the strike lands at the
                            # ground-tip's mirror height above COM; tune down
                            # for a subtler wobble, up for a more dramatic one.
-K_IMP_DAMP = 0.5           # impulse-velocity floor-friction decay (1/s) —
+K_IMP_DAMP = 0.1           # impulse-velocity floor-friction decay (1/s) —
+                           # Phase B (2026-07-19): 0.5 -> 0.1. The unified
+                           # contact model now brakes knockback physically
+                           # (Coulomb slip friction, Contensou-lubricated by
+                           # spin), so this dial is residual blade/air scrub
+                           # only — at 0.5 it double-braked every knockback
+                           # and ate launch momentum in ~2 s.
+                           # (previous note:)
                            # lowered with the stadium model: a spinning top
                            # glides (tip slip is spin-dominated), and the dish
                            # now recovers knockback via gravity instead of

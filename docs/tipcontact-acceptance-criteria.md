@@ -194,6 +194,50 @@ scorer; the model has no test hooks.
 
 ---
 
+## Changelog — 2026-07-19: Phase B landing (Contensou coupling + flush-facet patch + battle.py parity)
+
+Three model changes landed while wiring this model into `battle.py`, each
+driven by a measured failure of the previous form, all re-gated:
+
+1. **Contensou-coupled spin/slide friction** (new criterion 9). The pure
+   point-Coulomb law captured every battle top into the Euler-disk
+   rolling-in-place attractor within seconds (measured: slip pinned at ≈Λ,
+   force direction whirling at ~163 rad/s, net travel ~5 mm/s — the top
+   reorients its spin axis through the contact point and parks). A real
+   tip's finite patch cannot grip laterally while spinning fast —
+   rotational slip dominates every patch point (the Contensou effect), so
+   lateral force degrades to ~μN·|v|/(a_eff·ω) and translation
+   symmetrically starves drilling. Both channels now share Padé-form
+   saturations pinned to the exact uniform-pressure patch integral
+   (deterministic quadrature in the gate; asymptotes exact, mid-range ≤20%,
+   `KAPPA_TAU = 2.15` fitted). `a_eff = 0` reduces both forms to plain
+   point Coulomb, so the whole sphere ladder is coupling-invariant.
+2. **Flush-facet patch model** (`patch_radius` rewritten). The first form
+   tapered the patch over the whole facet half-angle (tens of degrees),
+   which wrongly applied patch lubrication to a *leaned rim contact* — a
+   rigid facet is geometrically off the floor beyond the elastic flush
+   angle (`THETA_FLUSH = 0.03` rad), where contact is the bare rim POINT
+   with full Coulomb grip (the flat tip's wheel drive). The wrong taper
+   killed flat-tip self-drive entirely (measured: upright glide-park).
+   Also added `a_patch_max` (battle.py's `A_PATCH_MAX_MM` dial): the
+   geometric facet analyze.py measures is not the load-BEARING patch —
+   Hertzian flattening under ~0.5 N is sub-mm.
+3. **battle.py scalar-port parity** (new criterion 8): battle's hot-path
+   port must match this module to 1e-9 relative on random states, plus its
+   one documented deviation (grip scales traction N, not the gravity-pivot
+   term) must be exact linear N-scaling. The parity harness immediately
+   caught a pre-existing `props.get(...) or default` bug in `battle.Body`
+   that silently replaced a legitimate `tip_r_flat_mm = 0.0` (ideal
+   point/ball) with the 1.5 mm default.
+
+Phase-B knock-on discovered by the exact solve: a tip whose curvature
+center sits ABOVE the COM (`r_curv·cos(α_f) > com_h`) is literally a
+tippe-top — contact friction pumps lean and the body flips itself. Real
+physics, but the old `TIP_R_CURV_DEFAULT_MM = 25.0` default put every
+unknown-bit body in that regime; default now 8.0.
+
+---
+
 ## Explicitly not covered here
 
 - **The battle.py swap (Phase B).** Wiring this model into `battle.py`'s

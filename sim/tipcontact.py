@@ -44,19 +44,36 @@ Forces/torques (all derived — zero tuned gains):
     applied to the COM (force_world) AND as a torque (r_c x F). The v_com
     term is what battle.py's rotational path omits — without it a sliding,
     non-spinning body would slide forever.
-  * drilling (pivot) friction over the finite facet patch:
-        tau_drill = -(2/3) * mu * N * a_eff^2 * w_z
-                    / sqrt((a_eff*w_z)^2 + lam^2)          (about world z)
+  * COUPLED spin/slide patch friction (Contensou effect; added 2026-07-19
+    for Phase B after the pure point-Coulomb law measurably captured every
+    battle top into the Euler-disk rolling-in-place attractor): a finite
+    patch spinning fast cannot also grip laterally — rotational slip
+    dominates every patch point, so the net lateral force degrades to
+    ~mu*N*|v|/(a_eff*w_z) (viscous-weak, "a spinning patch is lubricated"),
+    and symmetrically fast translation starves the drilling torque. Both
+    channels share the patch slip scales through Pade-form saturations:
+        F         = -mu*N * v_slip / sqrt(|v_slip|^2 + (a_eff*w_z)^2 + lam^2)
+        tau_drill = -(2/3)*mu*N*a_eff * (a_eff*w_z)
+                    / sqrt((KAPPA_TAU*|v_slip|)^2 + (a_eff*w_z)^2 + lam^2)
     with patch radius a_eff(theta) = max(0, r_flat - r_curv*sin(theta)) —
-    r_flat when upright, tapering to 0 at the facet/cap transition (declared
-    modeling choice; the (2/3)*mu*N*a magnitude is the uniform-pressure patch
-    integral). This is what makes an exactly-upright flat tip's spin-down
-    well-posed (and fast) while an ideal point spins forever.
+    r_flat when upright, tapering to 0 at the facet/cap transition. The
+    exact limits are pinned to the true uniform-pressure patch integral
+    (computed numerically in score_tipcontact's coupling criterion):
+    lateral slope F -> mu*N*|v|/(a_eff*w_z) as v->0 (measured slope 0.995
+    ~= 1, hence no kappa_F), F -> mu*N as v>>a_eff*w_z, drilling
+    -> (2/3)*mu*N*a_eff exactly when v=0 (the upright spin-down ramp), and
+    KAPPA_TAU (2.15, fitted) splits the difference on the drilling mid/tail (exact
+    integral: 0.171*(3/2) of upright at v=a*w, ~0.246*a*w/v tail; the Pade
+    forms sit within ~25% of the exact integral mid-range — acceptable for
+    a law whose "exact" version already idealizes the pressure
+    distribution). a_eff=0 (ideal point, ball/cap contact, spheres)
+    reduces BOTH forms to the plain regularized point-Coulomb law — the
+    whole sphere ladder is coupling-invariant by construction.
 
-Known, documented approximation: drilling and rim-sliding friction are
-superposed, not solved as one combined patch integral (the exact combined
-form is elliptic); near theta ~ alpha_f this can double-count spin drain by
-up to ~1.7x. Gate margins are chosen to absorb it.
+Known, documented approximations: the patch coupling reuses the RIM
+contact point's slip as its translation measure (one contact point, not a
+patch-integral solve); drilling and rim-sliding remain superposed rather
+than solved as one elliptic integral. Gate margins absorb both.
 
 Units (same as the rest of sim/): mm, grams, seconds, radians —
 forces g*mm/s^2, torques g*mm^2/s^2, G_MM_S2 = 9806.65 mm/s^2.
@@ -75,6 +92,13 @@ except ImportError:                                    # pragma: no cover
     from sim import rigidbody as rb
 
 G_MM_S2 = 9806.65   # standard gravity, mm/s^2 (same value as params.G_MM_S2)
+
+# Contensou-coupling Pade coefficient for the drilling torque's translation
+# starvation (see module docstring): fitted against the numeric uniform-
+# pressure patch integral (worst mid-range deviation 18% at 2.15, vs the
+# force Pade's own 17% — score_tipcontact crit9 gates both at 20%). A
+# derived constant, NOT a feel dial — do not tune.
+KAPPA_TAU = 2.15
 
 # Below this axis tilt the downhill azimuth phi is numerically meaningless
 # (the world-down direction projects to ~nothing in the body xy-plane); fall
@@ -160,11 +184,36 @@ def com_height(lean, geom):
     return geom.r_curv - cz * math.cos(lean)
 
 
-def patch_radius(lean, geom):
-    """Effective drilling-patch radius a_eff(theta) = max(0, r_flat -
-    r_curv*sin(theta)): the symmetric load-bearing part of the facet not yet
-    rolled off. Full r_flat upright, 0 at/after the facet/cap transition."""
-    return max(0.0, geom.r_flat - geom.r_curv * math.sin(min(lean, math.pi / 2)))
+THETA_FLUSH = 0.03  # rad — lean angle over which a rigid facet unloads onto
+                    # its rim edge. A plane-on-plane contact only survives
+                    # within the ELASTIC flattening angle (sink depth over
+                    # patch radius, ~0.5-2 deg for plastic under ~0.5 N);
+                    # past it the facet is geometrically OFF the floor and
+                    # the contact is the rim POINT (full Coulomb wheel — no
+                    # patch, no Contensou lubrication). The first version of
+                    # this function tapered the patch over the whole facet
+                    # half-angle (tens of degrees), which wrongly lubricated
+                    # the leaned rim-wheel contact and killed the flat tip's
+                    # self-drive entirely — see the acceptance doc changelog.
+
+
+def patch_radius(lean, geom, a_patch_max=float("inf")):
+    """Effective spinning-patch radius: the flush facet (radius r_flat,
+    optionally capped at the elastic load-bearing patch a_patch_max),
+    unloading linearly onto the rim over THETA_FLUSH as the tip leans.
+    Upright flat: full patch (drilling + Contensou lubrication). Leaned
+    past ~2 deg: pure rim point (a_eff = 0 -> both coupled forms reduce to
+    plain point Coulomb).
+
+    a_patch_max (mm) caps at the ELASTIC patch: the geometric facet
+    analyze.py measures is not what carries the weight — Hertzian
+    flattening of a plastic tip under ~0.5 N is sub-millimetre. The default
+    (inf = pure geometry) keeps every Phase A closed form intact; battle.py
+    passes its tunable A_PATCH_MAX_MM (a genuine Phase-C calibration
+    surface — real spin-decay measurements pin it)."""
+    if lean >= THETA_FLUSH:
+        return 0.0
+    return min(geom.r_flat, a_patch_max) * (1.0 - lean / THETA_FLUSH)
 
 
 def contact_slip_world(state, geom):
@@ -181,7 +230,8 @@ def contact_slip_world(state, geom):
     return np.array([vx + v[0], vy + v[1], 0.0])
 
 
-def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
+def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
+                     a_patch_max=float("inf")):
     """Total contact torque (BODY frame, about the COM) and horizontal force
     (world frame, [Fx, Fy]) — the rigidbody.py torque_force_fn payload.
     Terms: normal pivot torque, sliding Coulomb friction (force AND torque),
@@ -195,11 +245,15 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
     # normal-reaction pivot torque about the COM: r_c x (N z_hat)
     tau_world = np.array([r_c_world[1] * N, -r_c_world[0] * N, 0.0])
 
-    # sliding friction from FULL slip (v_com included), regularized Coulomb
+    # sliding friction from FULL slip (v_com included), Contensou-coupled
+    # with the patch's rotational slip (a_eff*w_z lubricates translation)
     vx, vy = rb.vel_of(state)
     vc = np.cross(omega_world, r_c_world)
     sx, sy = vx + vc[0], vy + vc[1]
-    denom = math.sqrt(sx * sx + sy * sy + lam * lam)
+    slip2 = sx * sx + sy * sy
+    a_eff = patch_radius(lean_of(q), geom, a_patch_max)
+    aw = a_eff * omega_world[2]
+    denom = math.sqrt(slip2 + aw * aw + lam * lam)
     coeff = -mu * N / denom
     fx, fy = coeff * sx, coeff * sy
     # torque of the same force: r_c x F  (F horizontal)
@@ -207,13 +261,10 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
     tau_world[1] += r_c_world[2] * fx
     tau_world[2] += r_c_world[0] * fy - r_c_world[1] * fx
 
-    # drilling friction about world z over the facet patch
-    a_eff = patch_radius(lean_of(q), geom)
+    # drilling friction about world z, starved by translation slip
     if a_eff > 0.0:
-        wz = omega_world[2]
-        aw = a_eff * wz
         tau_world[2] += -(2.0 / 3.0) * mu * N * a_eff * aw / math.sqrt(
-            aw * aw + lam * lam)
+            KAPPA_TAU * KAPPA_TAU * slip2 + aw * aw + lam * lam)
 
     tau_body = R.T @ tau_world
     return tau_body, np.array([fx, fy])
@@ -227,7 +278,8 @@ def make_torque_force_fn(geom, mu, lam, g=G_MM_S2):
     return torque_force_fn
 
 
-def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
+def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
+                      a_patch_max=float("inf")):
     """Instantaneous power dissipated by friction (<= 0 always): sliding
     F . v_slip plus drilling tau_z * omega_z. Exported so the gate's energy
     ledger closes against the model's own accounting (the normal pivot torque
@@ -243,14 +295,13 @@ def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
     vc = np.cross(omega_world, r_c_world)
     sx, sy = vx + vc[0], vy + vc[1]
     s2 = sx * sx + sy * sy
-    p = -mu * N * s2 / math.sqrt(s2 + lam * lam)
-
-    a_eff = patch_radius(lean_of(q), geom)
+    a_eff = patch_radius(lean_of(q), geom, a_patch_max)
+    wz = omega_world[2]
+    aw = a_eff * wz
+    p = -mu * N * s2 / math.sqrt(s2 + aw * aw + lam * lam)
     if a_eff > 0.0:
-        wz = omega_world[2]
-        aw = a_eff * wz
         p += -(2.0 / 3.0) * mu * N * a_eff * aw * wz / math.sqrt(
-            aw * aw + lam * lam)
+            KAPPA_TAU * KAPPA_TAU * s2 + aw * aw + lam * lam)
     return p
 
 

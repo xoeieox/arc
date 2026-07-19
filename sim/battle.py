@@ -43,32 +43,23 @@ I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
 MASS_REF_G = 44.6     # PagodaCalm reference mass (g)
 STREAM_INTERVAL_S = 1.0  # min wall-clock seconds between stream_path flushes
 
-# Per-tip-type drive-saturation offset (see a_tip_of's caller in
-# simulate_battle): a code-level constant, deliberately NOT a params.py/
-# tuning-surface scalar (score_tuning.py's catalog only accepts (int,
-# float, str) constants; a dict is a design choice, not a continuous
-# dial). Point/ball share the SAME mu_tip (0.11, analyze.py's MU_TIP_MAP)
-# but should behave differently: a ball's rounded contact patch rides more
-# forgivingly under lean than a point's near-singular one, even at similar
-# native a_tip. flat/rubber/unknown fall back to the global TIP_SAT_MM
-# (unaffected by this dict at all).
-#
-# sat = a_tip/(a_tip+SAT_MM) is a HALF-SATURATION curve: a LARGER SAT_MM
-# makes any given a_tip look SMALLER relative to it, so sat stays LOW —
-# i.e. a bigger SAT_MM number SUPPRESSES drive, it doesn't relax it. (Easy
-# to get backwards — verified numerically before landing: at a_tip=0.4mm,
-# SAT_MM=6.0 gives sat=0.012 vs the SAT_MM=2.0 default's sat=0.057, a real
-# suppression; SAT_MM=0.6 would have given sat=0.231, the WRONG direction.)
-TIP_SAT_MM_BY_TYPE = {
-    "point": 6.0,  # needle/spike/sharp: a MUCH larger half-saturation than
-                   # the 2.0 default keeps its tiny native a_tip (~0.4mm)
-                   # far below the curve's knee — combined with
-                   # TIP_SAT_EXP below, this is what makes a true point
-                   # tip mostly anchor instead of skating sideways
-    "ball": 1.0,   # smaller than default: a ball's rounded, more-forgiving
-                   # patch saturates EASIER at a given a_tip — same
-                   # mu_tip as point, distinctly more mobile feel
-}
+# RETIRED (Phase B, 2026-07-19): the per-tip-type drive-saturation table.
+# Tip differentiation now EMERGES from measured geometry through the
+# unified contact model (_contact_torque_force) — a point's tiny contact
+# lever produces tiny slip and tiny force with no authored suppression.
+# The dict remains defined (empty) only so pre-B2 scorer self-tests that
+# monkey-patch it fail their criteria instead of crashing on import;
+# deleted for good in the B4 cleanup alongside the dead params.
+TIP_SAT_MM_BY_TYPE = {}
+
+# Phase B severing hook: multiplies the tip-contact friction force's
+# translation coupling ONLY (the torque side is untouched). Exists so gate
+# self-tests can prove their criteria actually detect a missing
+# force->COM coupling (the pre-Phase-B behavior) by monkey-patching it to
+# 0.0 — same precedent as QUAKE_DRAIN_CAP_FRAC below. Any value != 1.0
+# breaks energy honesty (a contact torque with no reaction force), so this
+# must NEVER be tuned or shipped off-default.
+K_TIP_COUPLE = 1.0
 
 # Quake-event drain safety cap (Phase 3, 2026-07-13): max |spin| fraction
 # one quake event can drain, same convention as the existing
@@ -115,22 +106,34 @@ class Body:
         # Bit-tip contact geometry (geometry-derived in analyze.py; documented
         # defaults when the combo has no measurable bit mesh — defaults, not
         # zero, so an unknown bit still drives instead of sitting still)
-        self.tip_r_flat = float(props.get("tip_r_flat_mm")
-                                or _param(params, "TIP_R_FLAT_DEFAULT_MM", 1.5))
-        self.tip_r_curv = float(props.get("tip_r_curv_mm")
-                                or _param(params, "TIP_R_CURV_DEFAULT_MM", 25.0))
-        self.mu_tip = float(props.get("mu_tip")
-                            or _param(params, "MU_TIP_DEFAULT", 0.135))
+        # NOTE: explicit None-checks, not `or` — a legitimate 0.0 (an ideal
+        # point/ball tip has tip_r_flat_mm = 0.0, and mu_tip = 0.0 is a
+        # meaningful frictionless test case) must not silently fall through
+        # to the default. Caught by score_tipcontact's parity criterion when
+        # `or` swallowed a 0.0 facet radius (real analyze.py props are
+        # clamped >= 0.2 so live behavior never differed).
+        _rf = props.get("tip_r_flat_mm")
+        self.tip_r_flat = float(_rf if _rf is not None
+                                else _param(params, "TIP_R_FLAT_DEFAULT_MM", 1.5))
+        _rc = props.get("tip_r_curv_mm")
+        self.tip_r_curv = float(_rc if _rc is not None
+                                else _param(params, "TIP_R_CURV_DEFAULT_MM", 25.0))
+        _mu = props.get("mu_tip")
+        self.mu_tip = float(_mu if _mu is not None
+                            else _param(params, "MU_TIP_DEFAULT", 0.135))
         self.tip_bite = float(props.get("tip_bite")
                               or _param(params, "TIP_BITE_DEFAULT", 0.3))
-        # Bit-tip TYPE (point/flat/ball/rubber/quake/unknown) — previously
-        # measured by analyze.py and computed all the way through to
-        # props["bit_tip"], but never actually read here: only the derived
-        # mu_tip scalar reached the physics, so e.g. point and ball (same
-        # mu_tip=0.11) were numerically indistinguishable beyond whatever
-        # their raw tip_r_flat/tip_r_curv happened to be. Feeds the
-        # per-type drive-saturation offset below (TIP_SAT_MM_BY_TYPE) and
-        # the quake-bit gate.
+        # Facet half-angle of the exact facet+cap tip surface (Phase B):
+        # the lean angle where contact transitions from the facet rim to
+        # the spherical zone (tipcontact.facet_half_angle's scalar twin).
+        # Clamped ratio handles r_flat >= r_curv (a sharp-edged flat tip:
+        # alpha_f = pi/2, facet-rim contact at every playable lean).
+        self.tip_alpha_f = math.asin(min(max(
+            self.tip_r_flat / max(self.tip_r_curv, 1e-9), 0.0), 1.0))
+        # Bit-tip TYPE (point/flat/ball/rubber/quake/unknown) — measured by
+        # analyze.py from the bit mesh filename/geometry. Since Phase B the
+        # physics reads only the measured geometry (tip_r_flat/tip_r_curv)
+        # and mu_tip; tip_type itself feeds only the quake-bit trigger.
         self.tip_type = str(props.get("bit_tip") or "unknown")
         self.vx_drv = 0.0   # tip-drive velocity channel (separate from vx_imp
         self.vy_drv = 0.0   #  so the rolling ceiling never eats knockback)
@@ -417,37 +420,75 @@ def _contact_point_body(q, b, params):
     rigidbody.py's scalar rotation-only fast path, which this uses).
 
     down_body/axis_world below are algebraically reduced from the general
-    rb.quat_rotate_vector[_inv]_s(q, (0,0,+-1)) — only phi (from
-    down_body's x,y) and lean (from axis_world's z alone) are ever read, so
-    the unused third/other components are never computed. Same formulas as
-    the general rotate functions, just with the zero terms from rotating a
-    pure-Z unit vector dropped algebraically, not approximated."""
+    rb.quat_rotate_vector[_inv]_s(q, (0,0,+-1)) — same formulas as the
+    general rotate functions, just with the zero terms from rotating a
+    pure-Z unit vector dropped algebraically, not approximated.
+
+    Phase B (2026-07-19): direct scalar port of tipcontact.py's EXACT
+    facet+cap lowest-point solve (gated by score_tipcontact.py, incl. a
+    parity criterion against this port). The tip surface is a flat facet of
+    radius tip_r_flat truncating a sphere of radius tip_r_curv; below the
+    facet half-angle alpha_f the contact is the downhill FACET-RIM point
+    (offset r_flat), above it the spherical-zone point (offset
+    r_curv*sin(lean)) — i.e. offset max(r_flat, r_curv*sin(lean)), where
+    the old heuristic used min(tip_r_flat, tip_r_curv*sin(lean+LEAN_0_RAD))
+    — a DIFFERENT surface (a cap pinned at an outer rim), which
+    underweighted leaned flat tips and needed the LEAN_0_RAD floor to give
+    a resting top any lever at all. The exact solve needs no floor: the
+    facet rim provides the near-upright lever, and the drilling term in
+    _contact_torque_force handles exactly-upright spin."""
     w, x, y, z = q
     down_x = 2.0 * (y * w - x * z)
     down_y = -2.0 * (y * z + x * w)
     dxy_norm = math.hypot(down_x, down_y)
-    phi = math.atan2(down_y, down_x) if dxy_norm > 1e-9 else 0.0
     axis_world_z = 1.0 - 2.0 * (x * x + y * y)
     lean = math.acos(max(-1.0, min(1.0, axis_world_z)))
-    a_tip = min(b.tip_r_flat, b.tip_r_curv * math.sin(lean + params.LEAN_0_RAD))
     h_tip = max(b.com_hr * b.r_max, 1e-6)
-    return (a_tip * math.cos(phi), a_tip * math.sin(phi), -h_tip)
+    if lean < b.tip_alpha_f:
+        # facet regime: downhill point of the facet rim
+        if dxy_norm < 1e-9:
+            return (0.0, 0.0, -h_tip)
+        a = b.tip_r_flat
+        return (a * down_x / dxy_norm, a * down_y / dxy_norm, -h_tip)
+    # cap regime: sphere-center + r_curv * down_body (down_z = -axis_world_z)
+    cz = b.tip_r_curv * math.cos(b.tip_alpha_f) - h_tip
+    rc = b.tip_r_curv
+    return (rc * down_x, rc * down_y, cz - rc * axis_world_z)
 
 
-def _rotational_torque(q, omega_body, b, params, grip):
-    """Gravity-pivot + Coulomb contact-friction + aerodynamic drag torque,
-    body frame — replaces the old three-way split (K_DRAG-style quadratic
-    drag + Coulomb tip torque alpha_tip + the K_WOBBLE amplitude/frequency
-    wobble oscillator) with physically-grounded mechanisms. Run through
-    Euler's equations by the caller, gravity torque alone produces genuine
-    precession AND nutation with no separate oscillator; contact friction
-    damps nutation (the "sleep" transition) the way real contact friction
-    does. `grip` is the tilt-alignment factor already computed in step 0
+def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
+    """Gravity-pivot + Coulomb contact-friction + drilling + aerodynamic
+    drag torque (body frame), AND the same Coulomb friction force (world
+    frame, horizontal) — the unified tip-contact model (Phase B, 2026-07-19,
+    scalar port of the gated sim/tipcontact.py). Returns
+    (tau_body, fx, fy, slip_mag). Previously this function (as
+    _rotational_torque) computed the friction force and DISCARDED it after
+    taking its torque, while COM travel came from a separately hand-tuned
+    drive channel; now the caller integrates the force into the vx_drv
+    channel — one law, both effects.
+
+    Slip is the FULL contact-point slip: (vcx, vcy) is the body's total COM
+    velocity (imp+drv+grv summed), frozen at substep start (constant across
+    RK4 stages, like grip), plus omega x r_contact — the v_com term is what
+    makes rolling self-limiting (total velocity at rolling speed -> zero
+    slip -> zero force), replacing the old hand-built rolling-ceiling
+    throttle+clamp. Slip is horizontally projected (the ground constraint
+    cancels the vertical component; matches tipcontact.contact_slip_world).
+
+    The drilling term — (2/3)*mu*N*a_eff, the uniform-pressure patch
+    integral over a_eff = max(0, r_flat - r_curv*sin(lean)) — is what makes
+    an exactly-upright flat tip's spin-down well-posed and fast while an
+    ideal point spins near-forever; it replaced nothing (the old model had
+    no upright drain at all beyond aero).
+
+    `grip` is the tilt-alignment factor already computed in step 0
     (contact_tilt_factor) — shared so a top fighting the slope loses
-    traction here too, not just in the drive terms. Takes q/omega_body as
-    explicit arguments (not read off `b`) so RK4's intermediate stages get
-    correctly-updated torques, not just the value from the start of the
-    substep.
+    traction here too. It scales the friction/drilling normal force N (the
+    traction terms); the gravity-pivot torque keeps the full ground
+    reaction ~m*g (a misaligned patch skates — it doesn't stop holding the
+    body up). Takes q/omega_body as explicit arguments (not read off `b`)
+    so RK4's intermediate stages get correctly-updated torques, not just
+    the value from the start of the substep.
 
     Contact friction's lever arm for SPIN-axis decay is just a_tip (a few
     mm — the tip's own contact-patch radius), not the much larger COM-to-
@@ -531,19 +572,66 @@ def _rotational_torque(q, omega_body, b, params, grip):
     N = b.mass * G * grip
     omega_world = rot_fwd(omega_body)
     r_contact_world = rot_fwd(r_contact_body)
-    v_slip_world = rb.cross3_s(omega_world, r_contact_world)
-    slip_mag = rb.norm3_s(v_slip_world)
-    denom = math.sqrt(slip_mag * slip_mag + LAMBDA * LAMBDA)
-    F_friction_world = tuple(-b.mu_tip * N * c / denom for c in v_slip_world)
-    F_friction_body = rot_inv(F_friction_world)
-    tau_friction = rb.cross3_s(r_contact_body, F_friction_body)
+    vc = rb.cross3_s(omega_world, r_contact_world)
+    # full slip = COM velocity + omega x r_c, horizontally projected (the
+    # ground constraint cancels the vertical component), Contensou-coupled
+    # with the patch's rotational slip: a fast-spinning patch is LUBRICATED
+    # laterally (F ~ mu*N*|v|/(a_eff*w_z) for small slip), which is what
+    # lets flat tips carry launch momentum instead of parking — and
+    # symmetrically fast translation starves the drilling torque. Direct
+    # scalar port of tipcontact.py's coupled law (KAPPA_TAU there); gated
+    # by score_tipcontact crit8 parity + the coupling criterion.
+    sx, sy = vcx + vc[0], vcy + vc[1]
+    slip_mag = math.hypot(sx, sy)
+    # a_eff = max(0, r_flat - r_curv*sin(lean)); sin(lean) from the shared
+    # R terms (axis_world_z = r22), no acos/sin round-trip needed
+    # flush-facet patch (tipcontact.patch_radius scalar port): the facet
+    # only touches plane-on-plane within the elastic flush angle
+    # (THETA_FLUSH); past it the contact is the bare rim point (a_eff=0,
+    # plain point Coulomb — the flat tip's wheel drive). a_patch_max caps
+    # at the elastic load-bearing patch (Hertzian, sub-mm) — a genuine
+    # Phase-C calibration dial.
+    lean_here = math.acos(min(max(r22, -1.0), 1.0))
+    if lean_here >= 0.03:  # tipcontact.THETA_FLUSH
+        a_eff = 0.0
+        aw = 0.0
+    else:
+        a_eff = (min(b.tip_r_flat, _param(params, "A_PATCH_MAX_MM", 1.0))
+                 * (1.0 - lean_here / 0.03))
+        aw = a_eff * omega_world[2]
+    denom = math.sqrt(slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
+    coeff_f = -b.mu_tip * N / denom
+    fx, fy = coeff_f * sx, coeff_f * sy
+    # torque of the same (horizontal) force about the COM, world frame:
+    # r_c x (fx, fy, 0)
+    tau_cx = -r_contact_world[2] * fy
+    tau_cy = r_contact_world[2] * fx
+    tau_cz = r_contact_world[0] * fy - r_contact_world[1] * fx
+
+    # drilling (pivot) friction about world z, starved by translation slip
+    if a_eff > 0.0:
+        KT = 2.15  # tipcontact.KAPPA_TAU (derived, not a dial)
+        tau_cz += -(2.0 / 3.0) * b.mu_tip * N * a_eff * aw / math.sqrt(
+            KT * KT * slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
+
+    tau_contact = rot_inv((tau_cx, tau_cy, tau_cz))
 
     K_DRAG = _param(params, "K_DRAG_RESID", params.K_DRAG)
     omega_mag = rb.norm3_s(omega_body)
     coeff = -K_DRAG * b.k_drag_scale * b.I_spin * omega_mag
     tau_aero = tuple(coeff * w for w in omega_body)
 
-    return tuple(g + f + a for g, f, a in zip(tau_gravity, tau_friction, tau_aero))
+    tau = tuple(g + c + a for g, c, a in
+                zip(tau_gravity, tau_contact, tau_aero))
+    return tau, fx, fy, slip_mag
+
+
+def _rotational_torque(q, omega_body, b, params, grip, vcx=0.0, vcy=0.0):
+    """Back-compat wrapper (torque only) — external callers (score gates,
+    e.g. score_airtime's torque-free-flight criterion) call this; the
+    battle substep loop uses _contact_torque_force directly to harvest the
+    friction force alongside the torque."""
+    return _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy)[0]
 
 
 def _resolve_contact(b1, b2, t, params, events, contact_budget):
@@ -796,16 +884,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     # spin decay; K_DRAG_RESID is the residual quadratic (aero) remainder.
     # simulate.py keeps the original single K_DRAG law (frozen Unit-1 gate).
     K_DRAG_RESID = _param(params, "K_DRAG_RESID", params.K_DRAG)
-    K_TIP_TORQUE = _param(params, "K_TIP_TORQUE", 0.6)
-    K_TIP_DRIVE = _param(params, "K_TIP_DRIVE", 4.0)
-    K_TIP_BITE = _param(params, "K_TIP_BITE", 0.15)
-    K_TIP_DAMP = _param(params, "K_TIP_DAMP", 1.0)
-    TIP_BIAS = _param(params, "TIP_DRIVE_BIAS_RAD", 0.25)
+    # Phase B (2026-07-19): K_TIP_DRIVE / K_TIP_BITE / K_TIP_DAMP /
+    # TIP_DRIVE_BIAS_RAD / TIP_SAT_* / K_TIP_TORQUE are no longer read —
+    # the drive channel is fed by the unified contact model's friction
+    # force (_contact_torque_force). The params entries stay defined until
+    # the B4 tuning-surface cleanup so saved tuning configs keep loading.
     G = _param(params, "G_MM_S2", 9806.65)
-    LEAN_0 = params.LEAN_0_RAD
     K_IMP_DAMP = _param(params, "K_IMP_DAMP", 1.5)
     K_WALL = _param(params, "K_WALL", 400.0)
-    K_SURF_TILT_P = _param(params, "K_SURF_TILT", 0.85)
     LEAN_TOPPLE = _param(params, "LEAN_TOPPLE_RAD", 0.65)
     K_QUAKE_RATE = _param(params, "K_QUAKE_RATE", 0.03)
     K_QUAKE_HOP = _param(params, "K_QUAKE_HOP", 220.0)
@@ -861,7 +947,6 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     contact_budget = {}
     K_GRV_DAMP = _param(params, "K_GRV_DAMP", 0.35)
     imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
-    drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
     grv_decay = math.exp(-K_GRV_DAMP * dt_sub)
 
     ROT_CAP_RAD_SINGLE = math.radians(_param(params, "SPIN_ROT_MAX_DEG_SINGLE", 10.0))
@@ -899,10 +984,14 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
         return max(n_spin, n_contact)
 
     def a_tip_of(b):
-        """Effective contact lever [mm]: a flat rides its rim at any lean; a
-        curved tip's contact walks out as r_curv*sin(lean); a needle stays
-        near-axis. LEAN_0 keeps a resting top on a small physical patch."""
-        return min(b.tip_r_flat, b.tip_r_curv * math.sin(b.lean + LEAN_0))
+        """Effective contact lever [mm], exact facet+cap solve (Phase B):
+        below the facet half-angle the tip rides its facet RIM (offset
+        r_flat — a flat tip tips onto its edge); above it the spherical
+        zone (r_curv*sin(lean)). max(...) replaces the old min(...)+LEAN_0
+        heuristic — see _contact_point_body's docstring."""
+        if b.lean < b.tip_alpha_f:
+            return b.tip_r_flat
+        return b.tip_r_curv * math.sin(min(b.lean, math.pi / 2.0))
 
     t = t_start
     n_steps = int(round((T_MAX - t_start) / DT))
@@ -995,7 +1084,6 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
             dt_sub = DT / n_sub
             params.DT_SUB = dt_sub  # _resolve_contact's steal budget reads this
             imp_decay = math.exp(-K_IMP_DAMP * dt_sub)
-            drv_decay = math.exp(-K_TIP_DAMP * dt_sub)
             grv_decay = math.exp(-K_GRV_DAMP * dt_sub)
 
         for _ in range(n_sub):
@@ -1035,21 +1123,19 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 #    SAME grip factor so a top that's fighting the slope
                 #    loses traction everywhere at once, not just partially).
                 #    Forced to 0 while airborne (Phase 2) — nothing to grip
-                #    mid-flight — which automatically zeroes tip-drive
-                #    (a_cmd/a_bite, both scale with grip) and the rotational
-                #    Coulomb friction torque (N = mass*G*grip) with no
-                #    separate gate needed at either site.
+                #    mid-flight — which automatically zeroes both the
+                #    Coulomb friction force AND its torque (N = mass*G*grip)
+                #    with no separate gate needed at either site.
                 r0 = math.hypot(b.x, b.y)
                 grip = 0.0 if b.airborne else contact_tilt_factor(b, r0, params)
 
                 # 1+2. rigid-body rotational update: gravity-pivot + Coulomb
-                #    contact-friction torque (see _rotational_torque), RK4-
-                #    integrated through Euler's equations — replaces the old
-                #    split of quadratic/Coulomb spin decay (step 1) and the
-                #    wobble-oscillator lean update (step 2) with one
-                #    physically-grounded mechanism. az_out is the outward
-                #    radial azimuth at b's position (used by the drive terms
-                #    below; independent of the orientation update). Uses
+                #    contact-friction + drilling torque (see
+                #    _contact_torque_force), RK4-integrated through Euler's
+                #    equations — replaces the old split of quadratic/Coulomb
+                #    spin decay (step 1) and the wobble-oscillator lean
+                #    update (step 2) with one physically-grounded
+                #    mechanism. Uses
                 #    rigidbody.py's scalar rotation-only fast path (not the
                 #    generic numpy state-vector API) — this call runs up to
                 #    4x per substep, tens of thousands of times per battle,
@@ -1057,8 +1143,25 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 #    (position/velocity are tracked separately below via
                 #    vx_imp/vx_drv/vx_grv) — see rigidbody.py's scalar-path
                 #    docstring for the ~10x measured speedup this buys back.
-                def _torque_fn(q_t, w_t, _b=b, _params=params, _grip=grip):
-                    return _rotational_torque(q_t, w_t, _b, _params, _grip)
+                # Total COM velocity, frozen at substep start (constant
+                # across the RK4 stages, like grip) — feeds the full-slip
+                # term in the contact law. fcell captures the friction
+                # force + slip magnitude from the FIRST torque evaluation
+                # (RK4's k1 runs at exactly this substep-start state; see
+                # rigidbody.rk4_step_rotation — deriv(q, omega) is called
+                # first), so the translation update below gets the
+                # substep-start force with zero extra evaluations.
+                vcx = b.vx_imp + b.vx_drv + b.vx_grv
+                vcy = b.vy_imp + b.vy_drv + b.vy_grv
+                fcell = [0.0, 0.0, 0.0, False]
+
+                def _torque_fn(q_t, w_t, _b=b, _params=params, _grip=grip,
+                               _vcx=vcx, _vcy=vcy, _fc=fcell):
+                    tau, fx, fy, slip = _contact_torque_force(
+                        q_t, w_t, _b, _params, _grip, _vcx, _vcy)
+                    if not _fc[3]:
+                        _fc[0], _fc[1], _fc[2], _fc[3] = fx, fy, slip, True
+                    return tau
                 # Pull in any legacy scalar-spin mutation (wall scrub /
                 # spin-steal, both still applied to b.spin directly — see
                 # steps 4 and 6 below) made since the last sync. Without
@@ -1072,106 +1175,77 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 b.q = np.array(new_q)
                 b.omega_body = np.array(new_w)
                 _sync_derived_pose(b)
-                az_out = math.atan2(b.y, b.x) if r0 > 1e-9 else 0.0
 
-                # 2b. bit-tip drive: friction at the contact point (offset
-                #     a_tip from the axis, on the down-slope side) opposes
-                #     tip slip omega x r — the tip rolls on the dish, driving
-                #     the top tangentially (s*(sin az, -cos az): CW travel
-                #     for CCW spin) with a small outward bias, fading to zero
-                #     at the rolling ceiling |v_drv| = |spin|*a_tip (pure
-                #     rolling: no slip, no force). This is what keeps a
-                #     healthy top travelling instead of parking after launch.
-                # Coulomb-bounded drive accel: friction acceleration is
-                # mu*G scaled by a saturating contact-geometry factor
-                # (a_tip/(a_tip+SAT) < 1) — bigger/grippier tips push harder,
-                # but never quadratically (a 4mm flat must not catapult the
-                # top over the rim), and force never exceeds the friction
-                # cone. Mass cancels in friction accel; m/I stays in the
-                # DRAIN, where inertia belongs.
-                a_tip = a_tip_of(b)
-                # TIP_SAT_EXP only applies to tip types with an explicit
-                # TIP_SAT_MM_BY_TYPE entry (point/ball) — gated 2026-07-13
-                # after discovering the exponent applied globally is NOT
-                # "barely affected" for flat/rubber as first assumed (a
-                # sat_base=0.5 -> 0.5**1.6=0.33 real reduction), which shifted
-                # wall-arrival dynamics enough to break score_wall.py crit6
-                # and score_stadium.py crit3. Scoping the exponent to only
-                # the tips it's meant to differentiate keeps every other tip
-                # type's physics byte-identical to pre-Phase-1.
-                if b.tip_type in TIP_SAT_MM_BY_TYPE:
-                    sat_mm = TIP_SAT_MM_BY_TYPE[b.tip_type]
-                    sat_exp = _param(params, "TIP_SAT_EXP", 1.6)
-                else:
-                    sat_mm = _param(params, "TIP_SAT_MM", 2.0)
-                    sat_exp = 1.0
-                sat_base = a_tip / (a_tip + sat_mm)
-                sat = sat_base ** sat_exp
-                a_cmd = K_TIP_DRIVE * b.mu_tip * grip * G * sat
-                s = 1.0 if b.spin >= 0 else -1.0
-                edx, edy = s * math.sin(az_out), -s * math.cos(az_out)
-                cb, sbi = math.cos(TIP_BIAS), math.sin(TIP_BIAS)
-                ex = cb * edx + sbi * math.cos(az_out)
-                ey = cb * edy + sbi * math.sin(az_out)
-                v_roll = abs(b.spin) * a_tip
-                # throttle on the TOTAL velocity along the roll direction:
-                # when the top already travels at rolling speed the contact
-                # point isn't slipping and the tip pushes nothing (otherwise
-                # gravity-carried speed would let the drive pump forever)
-                v_d = ((b.vx_imp + b.vx_drv + b.vx_grv) * ex
-                       + (b.vy_imp + b.vy_drv + b.vy_grv) * ey)
-                a_eff = a_cmd * min(max(1.0 - v_d / max(v_roll, 1e-9), 0.0), 1.0)
-
-                # 2b-ii. bite: a gripping tip (tip_bite) pushes a Coulomb-
-                # bounded fraction of the same contact force along the
-                # RADIAL (up-slope) direction too, not just tangentially —
-                # the missing "tooth" that lets spin carry a top up the
-                # wall instead of only drifting sideways. This only makes
-                # physical sense when the tip's lean is actually coupled to
-                # the real slope (same K_SURF_TILT alignment fraction grip
-                # is built from) — without that coupling there's no real
-                # "up-slope" direction for bite to climb, so scale by the
-                # SAME factor (not just the grip magnitude) or a wobble-only
-                # top would still get an ungated outward push. Folded into
-                # the same rolling-ceiling clamp below so it can't pump
-                # energy past the no-slip bound.
-                if r0 > 1e-9:
-                    e_rx, e_ry = b.x / r0, b.y / r0
-                else:
-                    e_rx = e_ry = 0.0
-                a_bite = K_TIP_BITE * b.tip_bite * grip * K_SURF_TILT_P * G * sat
-
-                b.vx_drv = (b.vx_drv + (a_eff * ex + a_bite * e_rx) * dt_sub) * drv_decay
-                b.vy_drv = (b.vy_drv + (a_eff * ey + a_bite * e_ry) * dt_sub) * drv_decay
-                v_mag = math.hypot(b.vx_drv, b.vy_drv)
-                if v_mag > v_roll:  # hard ceiling (exactly gateable)
-                    scale = v_roll / v_mag
-                    b.vx_drv *= scale
-                    b.vy_drv *= scale
+                # 2b. tip-contact friction force -> translation (Phase B,
+                #     2026-07-19, the unified model): the SAME Coulomb force
+                #     whose torque the RK4 integration above already applied
+                #     now also pushes the COM — previously computed and
+                #     DISCARDED while a hand-tuned drive channel (K_TIP_DRIVE
+                #     saturation curves, per-tip-type TIP_SAT constants, an
+                #     outward-bias steering term, a bite climb term, and a
+                #     hard rolling-ceiling clamp) drove translation instead.
+                #     All of that is retired: travel direction/magnitude/
+                #     ceiling now EMERGE from slip geometry (a leaned top's
+                #     contact point slips azimuthally -> friction pushes
+                #     tangentially; at rolling speed slip -> 0 -> force -> 0).
+                #     K_TIP_COUPLE (module const) exists ONLY for gate
+                #     self-tests to sever the force->translation coupling;
+                #     any value != 1.0 breaks energy honesty (torque without
+                #     its reaction force), so it must never ship tuned.
+                #
+                #     Impulse-limited clamp: explicit Euler on the
+                #     regularized-stick law is only conditionally stable
+                #     (rate mu*N/(m*LAMBDA) ~ 265/s at mu=0.135, ~1570/s at
+                #     the tuning catalog's mu=0.8 max, vs the 4 ms base
+                #     substep) — capping |dv| at the substep-start slip
+                #     magnitude lands slip at 0 instead of overshooting
+                #     (dead-beat, one-sided, dissipative: it can only remove
+                #     energy relative to the unclamped step, so every
+                #     energy-honesty gate stays valid at ANY tuned mu).
+                #     Recomputed per-substep from dt_sub (which changes with
+                #     the contact/spin gates), never cached.
+                fx, fy, slip0 = fcell[0], fcell[1], fcell[2]
+                dvx = fx / b.mass * dt_sub * K_TIP_COUPLE
+                dvy = fy / b.mass * dt_sub * K_TIP_COUPLE
+                dv_mag = math.hypot(dvx, dvy)
+                if dv_mag > slip0 and dv_mag > 1e-12:
+                    s_clamp = slip0 / dv_mag
+                    dvx *= s_clamp
+                    dvy *= s_clamp
+                b.vx_drv += dvx
+                b.vy_drv += dvy
 
                 # 2c. stadium: gravity's in-plane pull on the dish surface,
                 #     a_g = -G * z'/(1+z'^2) along e_r (the horizontal
                 #     projection of the along-slope component — correct on
                 #     the steep outer dish, ~ -G*z' when shallow). This is
                 #     what curves tangential speed into an orbit: a body
-                #     circling where v_tan^2/r = a_g stays; faster rides
-                #     higher, and as spin (via the rolling ceiling) decays
-                #     it spirals into the center pocket. Rolling resistance
-                #     damps the channel so radial surges settle. Suspended
-                #     entirely while airborne (Phase 2) — this whole channel
-                #     models a surface-constraint reaction (both the pull
-                #     and its rolling-resistance decay), and there's no
-                #     surface constraint mid-air; vx_grv/vy_grv simply hold
-                #     their pre-liftoff value until landing.
+                #     circling where v_tan^2/r = a_g stays. Phase B: applied
+                #     to the SAME grounded-velocity channel the friction
+                #     force feeds (vx_drv), not a separate vx_grv — with the
+                #     unified contact model, translation on the ground is
+                #     ONE momentum. Keeping the split produced a measured
+                #     standoff: friction walked the drive channel outward
+                #     while the dish pulled its own channel inward, each
+                #     integrating ~80 mm/s in opposite directions with the
+                #     SUM parked near zero and slip (hence spin drain)
+                #     pinned at maximum forever. K_GRV_DAMP's rolling-
+                #     resistance decay now damps the whole grounded channel
+                #     (physically: rolling resistance acts on motion, not on
+                #     a bookkeeping split; the dial's meaning is unchanged).
+                #     vx_grv/vy_grv stay as dead fields emitted as 0.0 so
+                #     the vgx/vgy schema keys survive. Suspended entirely
+                #     while airborne (Phase 2): the pull models a surface-
+                #     constraint reaction, and the decay is floor friction.
                 if not b.airborne:
                     r = math.hypot(b.x, b.y)
                     if r > 1e-9:
                         zp = dish_slope(r, params)
                         a_g = -G * zp / (1.0 + zp * zp)
-                        b.vx_grv += a_g * (b.x / r) * dt_sub
-                        b.vy_grv += a_g * (b.y / r) * dt_sub
-                    b.vx_grv *= grv_decay
-                    b.vy_grv *= grv_decay
+                        b.vx_drv += a_g * (b.x / r) * dt_sub
+                        b.vy_drv += a_g * (b.y / r) * dt_sub
+                    b.vx_drv *= grv_decay
+                    b.vy_drv *= grv_decay
 
                 # 2d. all three channels -> position
                 b.x += (b.vx_imp + b.vx_drv + b.vx_grv) * dt_sub
@@ -1335,10 +1409,24 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "com_height_ratio": b.com_hr,
                 "spin_0": b.spin_0,
                 "k_drag_eff": K_DRAG_RESID * b.k_drag_scale,
-                # Coulomb drain per mm of contact lever [rad/s^2 per mm]:
-                # scorers rebuild the decay baseline as
-                #   k_drag_eff*w^2 + alpha_tip_coeff*a_tip(lean)
-                "alpha_tip_coeff": K_TIP_TORQUE * b.mu_tip * b.mass * G / b.I_spin,
+                # RETIRED (Phase B, 2026-07-19): the legacy K_TIP_TORQUE
+                # drain proxy. Kept as a key (0.0) for one release so old
+                # replay tooling doesn't KeyError; scorers use
+                # tip_drain_max below instead.
+                "alpha_tip_coeff": 0.0,
+                # Upper bound on tip-contact spin deceleration [rad/s^2] at
+                # full grip: sliding-friction torque about the spin axis is
+                # <= mu*N*a_max (a_max = the largest playable contact
+                # lever, max(r_flat, r_curv*sin(LEAN_TOPPLE))), drilling
+                # adds <= (2/3)*mu*N*r_flat. Scorers use this to build a
+                # worst-case no-contact decay baseline (score_collision's
+                # steal-honesty floor) without needing formula parity with
+                # the engine's per-step lean-dependent drain.
+                "tip_drain_max": (b.mu_tip * b.mass * G
+                                  * (max(b.tip_r_flat,
+                                         b.tip_r_curv * math.sin(LEAN_TOPPLE))
+                                     + (2.0 / 3.0) * b.tip_r_flat)
+                                  / b.I_spin),
                 "tip_r_flat_mm": b.tip_r_flat,
                 "tip_r_curv_mm": b.tip_r_curv,
                 "mu_tip": b.mu_tip,
