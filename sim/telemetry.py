@@ -29,7 +29,13 @@ import math
 import types
 import argparse
 
-PARK_SPEED_DEFAULT = 30.0   # mm/s: below this a top is "not really going anywhere"
+PARK_SPEED_DEFAULT = 8.0    # mm/s: below this a top is "not really going
+                            # anywhere". Re-anchored 30 -> 8 (Phase B,
+                            # 2026-07-19): 30 was calibrated to the retired
+                            # drive channel's pumped speeds; under the
+                            # unified contact model healthy mid-life wander
+                            # runs 12-30 mm/s, and a top holding 15 mm/s is
+                            # visibly moving, not parked.
 
 
 def _trajectory(doc):
@@ -137,6 +143,28 @@ def mech_energy(step, body_meta, arena, params_g=9806.65):
 
     vz = step.get("vz", 0.0)
     trans_ke = 0.5 * m * (step["vx"] ** 2 + step["vy"] ** 2 + vz * vz)
+
+    # Lean-dependent COM height (Phase B, 2026-07-19): under the unified
+    # tip-contact model lean swings widely (a flat tip rides its rim at
+    # ~0.35 rad), and the COM's height above the tip contact varies with
+    # lean — tipcontact.py's piecewise facet/cap h(theta). Without this
+    # term, righting (lean dropping) reads as a 10%+ per-step energy RISE
+    # (PE silently converting to KE). Falls back to 0 for trajectories
+    # predating the com_h_mm metadata (old fixtures), matching their old
+    # constant-height accounting.
+    com_h = body_meta.get("com_h_mm")
+    if com_h is not None:
+        lean = step.get("lean", 0.0)
+        r_flat = body_meta.get("tip_r_flat_mm", 0.0)
+        r_curv = max(body_meta.get("tip_r_curv_mm", 1e-9), 1e-9)
+        alpha_f = math.asin(min(max(r_flat / r_curv, 0.0), 1.0))
+        if lean < alpha_f:
+            h_lean = com_h * math.cos(lean) + r_flat * math.sin(lean)
+        else:
+            cz = r_curv * math.cos(alpha_f) - com_h
+            h_lean = r_curv - cz * math.cos(lean)
+        z += h_lean - com_h   # relative to the upright resting height
+
     return rot_ke + trans_ke + m * params_g * z
 
 

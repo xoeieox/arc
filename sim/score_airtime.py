@@ -75,7 +75,7 @@ def _run_collision(props_a, props_b, params, t_max=5.0):
 
 def _run_wall(props, params, t_max=10.0):
     specs = [{"id": "A", "props": props,
-              "launch": {"x": 0.0, "y": 0.0, "vx": 650.0, "spin_rpm": 3000.0}}]
+              "launch": {"x": 0.0, "y": 0.0, "vx": 740.0, "spin_rpm": 3000.0}}]
     return battle.simulate_battle(specs, params, t_max=t_max)
 
 

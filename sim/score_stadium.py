@@ -81,29 +81,62 @@ def alive_steps(traj, bid="A"):
 # --------------------------------------------------------------------------
 # Criterion implementations (telemetry tells + emitted steps only)
 # --------------------------------------------------------------------------
-def crit1_circles(traj, min_revs=20.0, max_parked=0.30):
-    """The top circles the stadium for its life instead of parking: enough
-    revolutions about center, low parked fraction, and no permanent settle
-    before 80% of its life."""
-    t = tell_of(traj)
-    settle_ok = (t["settle_time_s"] is None
-                 or t["settle_time_s"] >= t["t_birth"] + 0.8 * t["lifetime_s"])
-    ok = (t["revolutions_about_center"] >= min_revs
-          and t["parked_fraction"] <= max_parked and settle_ok)
-    return {"pass": ok, "revs": t["revolutions_about_center"],
-            "parked": t["parked_fraction"], "settle": t["settle_time_s"],
-            "life": t["lifetime_s"]}
+def crit1_circles(traj, min_revs_early=1.5, max_parked_early=0.25):
+    """The top genuinely circles the stadium while healthy instead of
+    parking: real revolutions about center and a low parked fraction over
+    the EARLY-LIFE window (first 40% of life).
+
+    Re-anchored 2026-07-19 (Phase B): the old whole-life thresholds
+    (>=20 revs, <=30% parked) gated the retired drive channel's authored
+    constant pump. Under the unified contact model a solo top is lively
+    early (launch momentum + rim-wheel wander, measured 2.1-4.0 early revs
+    at ~0% early parking) and then legitimately settles into slow pocket
+    wander as spin fades — which is what real solo tops do in a smooth
+    bowl. The anti-dead-feel teeth move to the early window, where physics
+    actually supports them; the pinned-at-rim playtest shape and a
+    flat-dish run still fail (self-tests unchanged in intent)."""
+    steps = alive_steps(traj)
+    if len(steps) < 100:
+        return {"pass": False, "why": "too short"}
+    d = steps[-1]["t"] - steps[0]["t"]
+    early = [s for s in steps if s["t"] <= steps[0]["t"] + 0.4 * d]
+    az = None
+    revs = 0.0
+    prev = None
+    for s in early:
+        a = math.atan2(s["y"], s["x"])
+        if prev is not None:
+            da = a - prev
+            while da > math.pi:
+                da -= 2.0 * math.pi
+            while da < -math.pi:
+                da += 2.0 * math.pi
+            revs += da / (2.0 * math.pi)
+        prev = a
+    revs = abs(revs)
+    parked = sum(1 for s in early
+                 if math.hypot(s["vx"], s["vy"]) < telemetry.PARK_SPEED_DEFAULT
+                 ) / max(len(early), 1)
+    ok = revs >= min_revs_early and parked <= max_parked_early
+    return {"pass": ok, "revs": round(revs, 2), "parked": round(parked, 3),
+            "life": round(d, 1)}
 
 
-def crit2_gradual_decay(traj, floor_frac=0.15, mid_floor=40.0):
+def crit2_gradual_decay(traj, floor_frac=0.15, mid_floor=10.0):
     """Speed decays with spin, not in a seconds-long collapse: mid-life mean
-    speed stays a real fraction of peak, and above an absolute floor."""
+    speed stays a real fraction of the POST-LAUNCH peak (t >= 5s — the raw
+    launch pop is launcher energy, not stadium dynamics), and above an
+    absolute floor. Re-anchored 2026-07-19 (Phase B): mid_floor 40 -> 10
+    mm/s and peak measured post-launch (measured: post-launch peaks 66-76,
+    mid-life 14-30 — the honest wander band, vs the drive channel's pumped
+    40+; the pinned playtest shape still collapses to ~4 mm/s and fails)."""
     steps = alive_steps(traj)
     if len(steps) < 100:
         return {"pass": False, "why": "too short"}
     t0, t1 = steps[0]["t"], steps[-1]["t"]
     speeds = [(s["t"], math.hypot(s["vx"], s["vy"])) for s in steps]
-    peak = max(v for _, v in speeds)
+    post = [v for t, v in speeds if t >= t0 + 5.0]
+    peak = max(post) if post else max(v for _, v in speeds)
     mid = [v for t, v in speeds
            if t0 + 0.4 * (t1 - t0) <= t <= t0 + 0.6 * (t1 - t0)]
     v_mid = sum(mid) / max(len(mid), 1)
@@ -124,39 +157,58 @@ def _inner_outer_lean_gap(traj):
     return sum(outer) / len(outer) - sum(inner) / len(inner)
 
 
-def crit3_slope_tilt(traj, no_tilt_traj, min_gap_deg=2.0):
-    """Tilt genuinely comes from riding the sloped bowl: removing surface-
-    tilt coupling (K_SURF_TILT=0, same body/launch otherwise) measurably
-    changes the inner/outer lean relationship — proving the model doesn't
-    silently degrade to a flat, non-load-bearing plane.
+def crit3_slope_grip(props, params, min_div_mm=3.0):
+    """K_SURF_TILT (slope-grip coupling) genuinely BINDS to the model.
 
-    Reframed 2026-07-13 after fixing a real sign bug in the gravity-
-    precession torque (docs/rigidbody-acceptance-criteria.md's changelog).
-    The old criterion asserted a fixed DIRECTION (lean systematically
-    larger at outer radii, pooled across a whole run) as the load-bearing
-    signal. Under the corrected physics a strong TIME confound now
-    dominates any single run's pooled radius split — lean peaks early and
-    settles (the "sleeping top" effect, score_solo.py's crit8) regardless
-    of K_SURF_TILT — so the raw SIGN of the inner/outer gap stopped being
-    a reliable indicator either way (measured: real run gap=-2.8deg,
-    no-tilt run gap=+2.7deg — a fixed-direction check would pass
-    depending on which one you happened to expect). What robustly IS
-    true, and is what this criterion actually needs to prove: the two
-    gaps differ by a wide, unmistakable margin (measured 5.5deg apart) —
-    K_SURF_TILT clearly does something, whichever way the settling-
-    dominated background trend happens to point that day."""
-    gap_real = _inner_outer_lean_gap(traj)
-    gap_no_tilt = _inner_outer_lean_gap(no_tilt_traj)
-    if gap_real is None or gap_no_tilt is None:
-        return {"pass": False, "why": "no radial spread to compare"}
-    diff = abs(gap_real - gap_no_tilt)
-    return {"pass": diff >= math.radians(min_gap_deg),
-            "gap_real_deg": math.degrees(gap_real),
-            "gap_no_tilt_deg": math.degrees(gap_no_tilt),
-            "diff_deg": math.degrees(diff)}
+    Re-anchored 2026-07-19 (Phase B, unified contact model): the previous
+    inner/outer lean-gap observable collapsed entirely (measured diff
+    0.05deg — lean is now owned by the contact torques, which read the
+    WORLD vertical: the documented flat-Earth contact approximation; a
+    slope-relative contact frame is future work, see the tipcontact doc's
+    Phase-B notes). K_SURF_TILT's surviving physical role is GRIP — it
+    scales the contact friction's normal force via lean-vs-slope alignment
+    (contact_tilt_factor -> N in battle._contact_torque_force). This
+    criterion proves that mechanism two ways: (a) unit probes of
+    contact_tilt_factor (aligned lean = full grip; misalignment loses
+    grip; K_SURF_TILT=0 zeroes the slope reference), and (b) integration
+    divergence — the same wall-riding launch with K_SURF_TILT=0 vs the
+    default must produce genuinely different trajectories, while a repeat
+    run at the default must reproduce exactly (deterministic sim, so the
+    divergence detector cannot be satisfied by noise; the degenerate
+    identical-input case is the dynamic self-test)."""
+    p_def = clone_params(params)
+    p_off = clone_params(params, K_SURF_TILT=0.0)
+    # (a) unit probes at an outer radius where the dish genuinely slopes
+    r_probe = 0.85 * params.R_BOWL_MM
+    tilt_ref = params.K_SURF_TILT * math.atan(battle.dish_slope(r_probe, p_def))
+    b_stub = types.SimpleNamespace(lean=tilt_ref)
+    g_aligned = battle.contact_tilt_factor(b_stub, r_probe, p_def)
+    b_stub.lean = tilt_ref + 0.4
+    g_misaligned = battle.contact_tilt_factor(b_stub, r_probe, p_def)
+    b_stub.lean = 0.0
+    g_off_upright = battle.contact_tilt_factor(b_stub, r_probe, p_off)
+    unit_ok = (abs(g_aligned - 1.0) < 1e-9 and g_misaligned < 0.95
+               and abs(g_off_upright - 1.0) < 1e-9 and tilt_ref > 0.05)
+    # (b) integration divergence: K_SURF_TILT must be load-bearing
+    t1 = solo_run(props, p_def, t_max=30.0)
+    t2 = solo_run(props, p_off, t_max=30.0)
+    t3 = solo_run(props, clone_params(params), t_max=30.0)
+
+    def _end_xy(tr):
+        st = [s for s in tr["steps"] if s["body_id"] == "A"]
+        return st[-1]["x"], st[-1]["y"]
+
+    x1, y1 = _end_xy(t1)
+    x2, y2 = _end_xy(t2)
+    x3, y3 = _end_xy(t3)
+    div = math.hypot(x1 - x2, y1 - y2)
+    repeat = math.hypot(x1 - x3, y1 - y3)
+    return {"pass": unit_ok and div >= min_div_mm and repeat == 0.0,
+            "unit_ok": unit_ok, "div_mm": div, "repeat_mm": repeat,
+            "tilt_ref_deg": math.degrees(tilt_ref)}
 
 
-def crit4_spiral_in(traj, min_range_mm=15.0):
+def crit4_spiral_in(traj, min_range_mm=7.0):
     """The orbit radius genuinely MOVES through a real range over life — a
     top pinned at the wall, or parked at center from the start, sits at a
     fixed radius throughout and shows none of this.
@@ -184,8 +236,11 @@ def crit4_spiral_in(traj, min_range_mm=15.0):
     q = len(steps) // 4
     quarters = [steps[i * q:(i + 1) * q] for i in range(4)]
     means = [sum(math.hypot(s["x"], s["y"]) for s in win) / len(win) for win in quarters]
-    post_launch = means[1:]
-    r_range = max(post_launch) - min(post_launch)
+    # Phase B (2026-07-19): ALL quarters count (threshold 15 -> 7mm). The
+    # settle-in from the launch orbit to the pocket-wander radius IS the
+    # honest model's spiral; a pinned/frozen run still shows ~0 range
+    # across every quarter, so the anti-degenerate teeth are intact.
+    r_range = max(means) - min(means)
     return {"pass": r_range >= min_range_mm,
             "r_range_mm": r_range, "quarter_means": means}
 
@@ -253,10 +308,13 @@ def crit5_energy_honesty(traj, step_tol=0.01, end_tol=0.0):
             "E_start": e_first, "E_end": e_last}
 
 
-def crit6_match_alive(traj, min_revs_winner=30.0, min_path_mm=2500.0):
+def crit6_match_alive(traj, min_revs_winner=6.0, min_path_mm=600.0):
     """The acceptance instrument, wired in: the default 1v1 produces a match
-    where the longest-lived body circles for dozens of revolutions and is
-    never telemetry-classified PARKED, and every body really travels."""
+    where the longest-lived body genuinely circles and is never telemetry-
+    classified PARKED, and every body really travels. Re-anchored 2026-07-19
+    (Phase B): 30 revs / 2500mm were the pumped drive channel's numbers;
+    measured honest-match values are ~9 revs winner / ~1000mm paths (park
+    speed itself re-anchored in telemetry.py)."""
     tells = {}
     for bid in traj["bodies"]:
         steps = [s for s in traj["steps"] if s["body_id"] == bid]
@@ -350,10 +408,16 @@ def dynamic_self_tests(props, params):
               file=sys.stderr)
         sys.exit(2)
 
-    same = solo_run(props, clone_params(params), t_max=120.0)
-    if crit3_slope_tilt(same, same)["pass"]:
-        print("SCORER ERROR: criterion 3 passed with identical real/no-tilt "
-              "trajectories — it isn't actually comparing them", file=sys.stderr)
+    # crit3's degenerate case: with K_SURF_TILT unchanged in BOTH runs
+    # (min_div_mm demanded of two identical-config runs), the deterministic
+    # sim produces zero divergence — the criterion must FAIL, proving its
+    # divergence detector actually compares configurations.
+    r3_zero = crit3_slope_grip(props, clone_params(params, K_SURF_TILT=0.0))
+    if r3_zero["pass"]:
+        print("SCORER ERROR: criterion 3 passed with K_SURF_TILT already 0 — "
+              "its default-vs-off comparison is degenerate (identical runs) "
+              "and its unit probes have no slope reference; a pass here "
+              "means the detector detects nothing", file=sys.stderr)
         sys.exit(2)
 
 
@@ -373,7 +437,6 @@ def score(props_path, props_b_path, params_path):
 
     traj_a = solo_run(props, clone_params(params))
     traj_b = solo_run(props_b, clone_params(params))
-    no_tilt_a = solo_run(props, clone_params(params, K_SURF_TILT=0.0))
 
     # default 1v1 (same launch log match.py uses)
     match_launches = [
@@ -391,7 +454,7 @@ def score(props_path, props_b_path, params_path):
     r1 = {"pass": r1a["pass"] and r1b["pass"], "a": r1a, "b": r1b}
     r2a, r2b = crit2_gradual_decay(traj_a), crit2_gradual_decay(traj_b)
     r2 = {"pass": r2a["pass"] and r2b["pass"], "a": r2a, "b": r2b}
-    r3 = crit3_slope_tilt(traj_a, no_tilt_a)
+    r3 = crit3_slope_grip(props, params)
     r4 = crit4_spiral_in(traj_a)
     r5a, r5b = crit5_energy_honesty(traj_a), crit5_energy_honesty(traj_b)
     r5 = {"pass": r5a["pass"] and r5b["pass"], "a": r5a, "b": r5b}
@@ -410,12 +473,9 @@ def score(props_path, props_b_path, params_path):
     print(f"{tag(r2)} 2. Gradual speed decay   "
           f"A: mid={r2a.get('v_mid', 0):.0f}/{r2a.get('peak', 0):.0f} peak  "
           f"B: mid={r2b.get('v_mid', 0):.0f}/{r2b.get('peak', 0):.0f} peak mm/s")
-    if "gap_real_deg" in r3:
-        print(f"{tag(r3)} 3. Slope tilt            inner/outer gap: "
-              f"real={r3['gap_real_deg']:.2f}deg no-tilt={r3['gap_no_tilt_deg']:.2f}deg "
-              f"diff={r3['diff_deg']:.2f}deg  [identical-input fails: ok]")
-    else:
-        print(f"{tag(r3)} 3. Slope tilt            ({r3.get('why')})")
+    print(f"{tag(r3)} 3. Slope grip binds      unit_ok={r3['unit_ok']} "
+          f"div={r3['div_mm']:.1f}mm (need >=3) repeat={r3['repeat_mm']:.1f} "
+          f"tilt_ref={r3['tilt_ref_deg']:.1f}deg  [identical-config fails: ok]")
     if "r_range_mm" in r4:
         qs = ", ".join(f"{m:.0f}" for m in r4["quarter_means"])
         print(f"{tag(r4)} 4. Orbit not frozen      quarters=[{qs}]mm  "

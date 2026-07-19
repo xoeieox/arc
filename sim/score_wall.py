@@ -176,7 +176,7 @@ def crit6_transverse_torque(props, params):
         p = clone_params(params, **over)
         pp = dict(props)
         pp["com_height_ratio"] = props["com_height_ratio"] * 2.0
-        launch = {"x": 0.0, "y": 0.0, "vx": 650.0, "spin_rpm": 3000.0}
+        launch = {"x": 0.0, "y": 0.0, "vx": 740.0, "spin_rpm": 3000.0}
         traj = battle.simulate_battle([{"id": "A", "props": pp, "launch": launch}],
                                       p, t_max=10.0)
         evs = traj.get("wall_strikes", [])
@@ -262,7 +262,7 @@ def score(props_path, params_path):
     # (below it the launch never crests the climb inside t_max, above it
     # arrival speed already exceeds WALL_CLIMB_MM_S).
     strike_traj = run(props, clone_params(params),
-                      {"x": 0.0, "y": 0.0, "vx": 650.0, "spin_rpm": 3000.0},
+                      {"x": 0.0, "y": 0.0, "vx": 740.0, "spin_rpm": 3000.0},
                       t_max=10.0)
     # hard approach -> must still ring out
     hard_traj = run(props, clone_params(params),

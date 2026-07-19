@@ -671,8 +671,16 @@ def _resolve_contact(b1, b2, t, params, events, contact_budget):
     snx, sny = nx * cphi - ny * sphi, nx * sphi + ny * cphi
 
     # --- restitution impulse along the surface normal (ADD, never overwrite) ---
-    rvx = b2.vx_imp - b1.vx_imp
-    rvy = b2.vy_imp - b1.vy_imp
+    # Phase B (2026-07-19): relative velocity reads the TOTAL closing speed
+    # (all three channels), not just the impulse channel — under the unified
+    # contact model the grounded channel (friction-driven travel + dish
+    # orbit) is real momentum, and an attacker ramming at grounded speed
+    # must land a real impulse, not a silent de-penetration. The impulse is
+    # still WRITTEN to vx_imp only (knockback semantics unchanged); the
+    # post-impulse total normal velocity separates, so J doesn't re-fire.
+    # Same precedent as the wall strike, which always read combined radial v.
+    rvx = (b2.vx_imp + b2.vx_drv + b2.vx_grv) - (b1.vx_imp + b1.vx_drv + b1.vx_grv)
+    rvy = (b2.vy_imp + b2.vy_drv + b2.vy_grv) - (b1.vy_imp + b1.vy_drv + b1.vy_grv)
     v_rel_n_com = rvx * snx + rvy * sny
     # Gear-tooth strike: a rotating lobed contour's OWN contact radius grows/
     # shrinks as it sweeps past the contact bearing (rate = -spin*slope, same
@@ -1430,6 +1438,11 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 "tip_r_flat_mm": b.tip_r_flat,
                 "tip_r_curv_mm": b.tip_r_curv,
                 "mu_tip": b.mu_tip,
+                # COM height above the tip contact when upright [mm] —
+                # telemetry.mech_energy's lean-PE term needs it (Phase B:
+                # lean now swings widely, so the COM's lean-dependent
+                # height is real, accountable energy).
+                "com_h_mm": max(b.com_hr * b.r_max, 1e-6),
                 # Quake energy-drain gain (Phase 3, 2026-07-13) — mirrors
                 # alpha_tip_coeff's role: scorers rebuild the expected spin
                 # payment for a quake_event step as

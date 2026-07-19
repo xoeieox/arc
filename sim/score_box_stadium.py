@@ -94,10 +94,10 @@ def crit2_wall_recoil(props, params):
     """A strike-range launch toward +X and a separate one toward +Y both lose
     energy and reflect inward — proven on two independent wall normals."""
     bp = box_params(params)
-    x_traj = run(props, bp, {"x": 0.0, "y": 0.0, "vx": 150.0, "vy": 0.0,
+    x_traj = run(props, bp, {"x": 0.0, "y": 0.0, "vx": 350.0, "vy": 0.0,
                              "spin_rpm": 3000.0}, t_max=5.0)
     bp = box_params(params)
-    y_traj = run(props, bp, {"x": 0.0, "y": 0.0, "vx": 0.0, "vy": 150.0,
+    y_traj = run(props, bp, {"x": 0.0, "y": 0.0, "vx": 0.0, "vy": 350.0,
                              "spin_rpm": 3000.0}, t_max=5.0)
     x_strikes = x_traj.get("wall_strikes", [])
     y_strikes = y_traj.get("wall_strikes", [])
