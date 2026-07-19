@@ -607,12 +607,61 @@ first (`numpy`, `trimesh`, `matplotlib`).
    near-rolling with sub-1% parameter-delicate drains; see the acceptance
    doc). `sim/tipcontact_lab.py` (tilt-sweep/shapes/single -> JSON+PNG in
    gitignored `runtime/tipcontact/`) is the owner-facing version of the
-   experiment ladder. Phase B (battle.py swap behind a flag; expect
-   re-anchoring of `score_drive.py` crit3/4/7 + both energy-honesty gates,
-   which are written around the current drive channel) and Phase C (video
-   calibration — now fitting ~3 physical numbers, mu per tip material /
-   patch radius / rolling resistance, instead of 39 heuristic dials) are
-   future sessions' work. Gate: `docs/tipcontact-acceptance-criteria.md`.
+   experiment ladder. Gate: `docs/tipcontact-acceptance-criteria.md`.
+
+   Phase B — the swap — LANDED 2026-07-19 same session (4 commits, all 16
+   gates green, headless autopilot smoke OK): battle.py's drive channel
+   (K_TIP_DRIVE saturation curves, TIP_SAT_* per-type constants, bite,
+   outward bias, rolling-ceiling clamp) is RETIRED — the same Coulomb
+   force whose torque the RK4 rotation applies now feeds COM translation,
+   with slip = total v_com + omega x r_c at the exact contact point,
+   drilling friction, and an impulse-limited stability clamp
+   (`_contact_torque_force`, a parity-gated scalar port: score_tipcontact
+   crit8, 1e-15). Two model corrections were forced by measurement DURING
+   the swap and re-gated in tipcontact.py first (crit9): (1)
+   Contensou-coupled spin/slide friction — pure point-Coulomb captured
+   every top into the Euler-disk rolling-in-place attractor (slip pinned
+   at ~LAMBDA, force whirling at ~163 rad/s, tops parked at ~5mm/s); a
+   spinning patch is LUBRICATED laterally, Pade forms pinned to the exact
+   patch integral (quadrature in-gate, KAPPA_TAU=2.15 fitted); (2)
+   flush-facet patch — the patch only exists within the elastic flush
+   angle (THETA_FLUSH=0.03 rad); past it the contact is the bare rim
+   point with full Coulomb grip (the flat tip's wheel drive — tapering
+   the patch over the whole facet half-angle wrongly lubricated the
+   leaned rim and killed flat self-drive). Other landings in the swap:
+   dish gravity merged into the SAME grounded channel as friction (the
+   split measurably produced an 80-vs-80mm/s opposing standoff that
+   parked every top); collision impulse reads TOTAL closing velocity
+   (grounded travel is real momentum; writes still go to vx_imp);
+   telemetry.mech_energy gained the lean-PE term via new com_h_mm
+   metadata (lean now swings widely — righting previously read as a
+   false 13%/step energy rise) and PARK_SPEED_DEFAULT moved 30->8mm/s;
+   TIP_R_CURV default 25->8 (under the exact solve, curvature center
+   above the COM is literally a tippe-top — the old default made every
+   unknown-bit body flip itself; real physics, wrong default); a
+   pre-existing `props.get(...) or default` bug swallowed legitimate 0.0
+   tip fields (caught by the parity gate); K_IMP_DAMP 0.5->0.1 (Coulomb
+   slip now brakes knockback physically). Tuning surface: 8 drive dials
+   deleted, new MU_TIP_SCALE (global floor-friction multiplier — the
+   "flat tips should travel" lever, measured 1.7x travel at 0.5) and
+   A_PATCH_MAX_MM (elastic spinning-patch cap) added; GLIDE_CONFIG
+   re-based. Gate re-anchors, each with measured bases in docstrings +
+   doc changelogs: score_drive rewritten (Coulomb-cone bound replaces the
+   alpha_tip_coeff ledger; friction-braking scenario replaces the
+   ceiling check; point-anchoring 0.35 speed + 2x life, geometry-swap
+   self-test), score_stadium (early-life circling window; grip-binding
+   criterion replaces the collapsed lean-gap observable), score_solo
+   crit8 (settle = point-tip archetype; flat tips now genuinely ride
+   their rim till death — the real behavior), wall/airtime/box launch
+   speeds (650->740, 150->350). GAME FEEL CHANGES BY DESIGN: tip
+   archetypes emerge from geometry at identical mu (point anchors ~110s;
+   flat wanders and dies at ~34-51s by topple, riding lean ~0.35; THE
+   FIST wanders ~19mm/s for 91-95s), solo tops settle into pocket wander
+   instead of pumped circling, knockbacks glide. Needs an owner playtest
+   verdict; every lever is on the tuning panel. alpha_tip_coeff emits 0.0
+   for one release (tip_drain_max replaces it). Phase C (video/SwitchPro
+   calibration — now fitting ~3 physical numbers: MU_TIP_SCALE,
+   A_PATCH_MAX_MM, K_DRAG_RESID) is future work, stacked on this model.
 
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
@@ -664,9 +713,11 @@ sim/
   simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
   rigidbody.py     # generic quaternion+Euler's-equations RK4 rotational integrator
                    #  (+ scalar rotation-only fast path); battle.py's rotational core
-  tipcontact.py    # unified tip-contact model (Phase A, standalone): exact
-                   #  facet+cap contact-point solve, ONE Coulomb law -> COM force
-                   #  AND torque, drilling friction; not yet wired into battle.py
+  tipcontact.py    # unified tip-contact model: exact facet+cap contact solve,
+                   #  ONE Coulomb law -> COM force AND torque, Contensou-coupled
+                   #  spin/slide lubrication + flush-facet patch + drilling;
+                   #  battle.py's _contact_torque_force is its parity-gated
+                   #  scalar port (live since Phase B, 2026-07-19)
   tipcontact_lab.py# owner-facing experiment CLI (tilt-sweep/shapes/single) ->
                    #  JSON+PNG plots in gitignored runtime/tipcontact/
   battle.py        # multi-body segments: contour collision, spin-steal, vertical

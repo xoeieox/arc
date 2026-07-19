@@ -31,13 +31,14 @@ K_WOBBLE = 0.9          # wobble growth amplitude (rad, explore: 0.5 to 1.5)
 SPIN_TOPPLE_RPM = 100.0  # backup death threshold (RPM); primary = lean angle
 LEAN_TOPPLE_RAD = 0.65  # primary topple trigger: wobble_amp exceeds this angle (rad)
 
-# Bit-tip contact drive (battle.py only; simulate.py keeps the pure K_DRAG law
-# for the frozen Unit-1 gate). Physics: the leaned top contacts the bowl at a
-# point offset a_tip from the spin axis; Coulomb friction there is a torque
-# tau_tip = mu*m*g*a_tip that drains spin AND propels the contact point —
-# the drive side is throttled by the rolling ceiling |v_drv| <= |spin|*a_tip.
-# mu/tip radii come from props (geometry-derived in analyze.py); the defaults
-# below apply only when a combo has no measurable bit mesh (e.g. props_ref_b).
+# Unified tip-contact model (battle.py only; simulate.py keeps the pure
+# K_DRAG law for the frozen Unit-1 gate). Phase B (2026-07-19): ONE Coulomb
+# friction law at the exact facet+cap contact point drives BOTH spin drain
+# and travel (sim/tipcontact.py, parity-gated) — the old drive-channel dials
+# (K_TIP_DRIVE/K_TIP_DAMP/K_TIP_BITE/TIP_SAT_*/TIP_DRIVE_BIAS_RAD/
+# TIP_BITE_DEFAULT/K_TIP_TORQUE) are retired. mu/tip radii come from props
+# (geometry-derived in analyze.py); the defaults below apply only when a
+# combo has no measurable bit mesh (e.g. props_ref_b).
 G_MM_S2 = 9806.65            # gravity in mm/s^2 (calibration sheets' g)
 TIP_R_FLAT_DEFAULT_MM = 1.5  # default contact-patch radius (no measurable bit)
 TIP_R_CURV_DEFAULT_MM = 8.0  # default tip curvature radius. Was 25.0 —
@@ -51,6 +52,14 @@ TIP_R_CURV_DEFAULT_MM = 8.0  # default tip curvature radius. Was 25.0 —
                              # 8.0 keeps the effective pivot safely below the
                              # COM for all realistic com heights.
 MU_TIP_DEFAULT = 0.135       # default tip friction (calibration mid tier)
+MU_TIP_SCALE = 1.0           # global floor-friction multiplier on every
+                             # body's mu_tip (Phase B, 2026-07-19): friction
+                             # is a tip-material x floor-material pair — the
+                             # per-bit props value is the tip side, this dial
+                             # is the stadium surface. Range ~0.2-3.0. Lower
+                             # = slick floor (launches carry, gentler drain);
+                             # higher = grippy floor (hard braking, fast
+                             # drain). A first-class Phase-C calibration dial.
 A_PATCH_MAX_MM = 1.0         # elastic load-patch cap on the spinning-patch
                              # (Contensou) terms, mm (Phase B, 2026-07-19): the
                              # geometric facet analyze.py measures is not the
@@ -60,11 +69,6 @@ A_PATCH_MAX_MM = 1.0         # elastic load-patch cap on the spinning-patch
                              # patch. Range ~0.3-3.0. A genuine calibration
                              # dial: real spin-decay measurements (SwitchPro)
                              # pin it in Phase C.
-K_TIP_TORQUE = 0.6           # (legacy) only feeds the "alpha_tip_coeff" trajectory
-                             # metadata field now — the rigid-body engine's spin
-                             # decay no longer uses this constant directly (see
-                             # K_DRAG_RESID below); retained for score_drive.py's
-                             # energy-ledger formula pending its own Phase 1c port
 K_DRAG_RESID = 6.0e-4        # aerodynamic drag torque coefficient, rigid-body
                              # engine (sim/rigidbody.py + battle.py's
                              # _rotational_torque). Re-derived 2026-07-11 for the
@@ -81,53 +85,6 @@ K_DRAG_RESID = 6.0e-4        # aerodynamic drag torque coefficient, rigid-body
                              # ~126s, THE FIST's at ~184s — comfortably under
                              # T_MAX=300s with margin, higher-I_spin design
                              # genuinely outlasting the lighter one as intended.
-K_TIP_DRIVE = 0.12           # dimensionless drive gain (explore 0.05-0.2):
-                             # drive accel = K * mu_tip * G * a_tip/(a_tip+SAT),
-                             # Coulomb-bounded (<< mu*G). Sets cruise speed
-                             # against K_GRV_DAMP losses: too high and a top
-                             # pumps itself over the rim from a quiet launch
-TIP_SAT_MM = 2.0             # a_tip half-saturation (mm): tip-size effect on
-                             # drive force saturates instead of growing as
-                             # a_tip^2 (a 4mm flat is faster than a needle,
-                             # not 100x faster). Per-tip-TYPE offsets
-                             # (point/ball) override this via
-                             # battle.py's TIP_SAT_MM_BY_TYPE; this value is
-                             # the fallback for flat/rubber/unknown.
-TIP_SAT_EXP = 1.6            # saturation curve sharpness (explore 1.0-2.5):
-                             # sat = (a_tip/(a_tip+SAT_MM))^EXP. At EXP=1 (old
-                             # behavior) a 0.4mm needle still got ~20% of full
-                             # drive; EXP>1 pushes small-a_tip sat toward 0
-                             # much faster while barely touching sat for
-                             # a_tip>=SAT_MM (flat/rubber, already near
-                             # saturation, ~unaffected). Added 2026-07-13
-                             # (playtest feedback: needle tips skated instead
-                             # of anchoring).
-K_TIP_DAMP = 0.3             # rolling-resistance damping on v_drv (1/s) — a
-                             # spinning tip glides (slip is spin-dominated)
-TIP_DRIVE_BIAS_RAD = 0.05    # small outward bias; the dish now does the
-                             # shaping that the old flat-plane wander needed
-
-# Tilt-dependent grip + climb/bite (battle.py only). The tip-torque and
-# tip-drive formulas above used a constant normal force (m*g); real contact
-# force falls off as a top leans away from the local dish-surface normal
-# (skates) and holds up when it tracks the slope (digs in) — see
-# contact_tilt_factor()/normal_force() in battle.py. K_TIP_BITE/tip_bite add
-# a distinct radial (up-slope) friction component beyond the existing purely
-# tangential drive, which is the missing "tooth" that lets spin convert into
-# climb instead of only lateral drift. tip_bite comes from props (future:
-# geometry-derived in analyze.py from real tip meshes) with the default
-# below applying to every current combo (no bit yet reports a measured
-# value) — expect BITE_TIP_DEFAULT and K_TIP_BITE to need re-tuning once
-# score_drive.py/score_wall.py/score_stadium.py are re-run against this.
-TIP_BITE_DEFAULT = 0.3       # default bite coefficient (0 = pure skate,
-                             # ~1 = strong gear-tooth grip)
-K_TIP_BITE = 0.10            # climb/bite drive gain (explore 0.05-0.15):
-                             # retuned down from an initial 0.15 — above
-                             # ~0.10 the radial force's per-step energy
-                             # delivery outpaces its own spin-drain payment
-                             # (alpha_bite) enough to trip score_stadium.py's
-                             # crit5 energy-honesty tolerance (0.5%/step)
-
 # Stadium geometry (battle.py only; the SAME surface godot/Arena.gd renders:
 # bowl_height(r) = r^2/(2*R_DISH) inside R_BOWL, + ledge outside — keep
 # Arena.gd's constants in sync with these). Gravity acts as a real vector on

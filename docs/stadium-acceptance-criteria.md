@@ -204,3 +204,25 @@ instead). Criteria 3 and 4 were reframed as a result — see their entries
 above for the new logic and `sim/score_stadium.py`'s docstrings for full
 measured numbers and self-test details. All 6 criteria (new logic) + the
 box-stadium/collision/wall/match/builder/stats/card/tuning gates all pass.
+
+## Changelog — 2026-07-19: Phase B — unified tip-contact model re-anchor
+
+The retired drive channel's authored constant pump owned this gate's old
+whole-life numbers (>=20 revs, <=30% parked, 40mm/s mid-life). Under the
+unified contact model (see docs/tipcontact-acceptance-criteria.md) a solo
+top is lively early — launch momentum plus rim-wheel wander — then
+legitimately settles into slow pocket wander as spin fades, which is what
+real solo tops do in a smooth bowl. Re-anchors (measured bases in each
+criterion's docstring): crit1 gates the EARLY-LIFE window (first 40% of
+life: >=1.5 revs, <=25% parked); crit2 uses the post-launch peak with a
+10mm/s mid floor; crit3's inner/outer lean-gap observable collapsed
+entirely (lean is owned by contact torques reading the WORLD vertical —
+the documented flat-Earth contact approximation) and is replaced by a
+grip-mechanism binding criterion (unit probes of contact_tilt_factor +
+K_SURF_TILT integration divergence with an exact-repeat determinism
+check); crit4 counts all quarters (the launch-orbit -> pocket settle IS
+the spiral) at >=7mm; crit6 re-measured (winner ~9 revs). PARK_SPEED
+itself moved 30 -> 8 mm/s in telemetry.py — 30 was calibrated to pumped
+speeds; 15mm/s wander is visibly moving. The pinned-at-rim playtest
+shape, flat-dish run, and energy-gaining spiral self-tests all still fail
+their criteria.

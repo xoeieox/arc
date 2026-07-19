@@ -101,3 +101,9 @@ walls now gets a clean 45deg normal, and nearby positions vary by <1deg
 rather than snapping between 0deg and 90deg). Flat-wall regions (only one of
 dx/dy positive) are unchanged. All 6 criteria + the bowl-regression umbrella
 still pass.
+
+## Changelog — 2026-07-19: Phase B — crit2 strike launches 150 -> 350 mm/s
+
+On the flat box floor the unified model's slip friction stops a 150mm/s
+launch ~20mm from the spawn; 350mm/s reaches both walls inside the strike
+window (measured arrivals 178/243 mm/s). No criterion logic changed.

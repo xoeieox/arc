@@ -43,15 +43,6 @@ I_SPIN_REF = 15680.0  # PagodaCalm reference moment of inertia (g*mm^2)
 MASS_REF_G = 44.6     # PagodaCalm reference mass (g)
 STREAM_INTERVAL_S = 1.0  # min wall-clock seconds between stream_path flushes
 
-# RETIRED (Phase B, 2026-07-19): the per-tip-type drive-saturation table.
-# Tip differentiation now EMERGES from measured geometry through the
-# unified contact model (_contact_torque_force) — a point's tiny contact
-# lever produces tiny slip and tiny force with no authored suppression.
-# The dict remains defined (empty) only so pre-B2 scorer self-tests that
-# monkey-patch it fail their criteria instead of crashing on import;
-# deleted for good in the B4 cleanup alongside the dead params.
-TIP_SAT_MM_BY_TYPE = {}
-
 # Phase B severing hook: multiplies the tip-contact friction force's
 # translation coupling ONLY (the torque side is untouched). Exists so gate
 # self-tests can prove their criteria actually detect a missing
@@ -119,10 +110,12 @@ class Body:
         self.tip_r_curv = float(_rc if _rc is not None
                                 else _param(params, "TIP_R_CURV_DEFAULT_MM", 25.0))
         _mu = props.get("mu_tip")
-        self.mu_tip = float(_mu if _mu is not None
-                            else _param(params, "MU_TIP_DEFAULT", 0.135))
-        self.tip_bite = float(props.get("tip_bite")
-                              or _param(params, "TIP_BITE_DEFAULT", 0.3))
+        # MU_TIP_SCALE (Phase B): global floor-friction multiplier — mu is a
+        # tip-material x floor-material pair; the per-bit props value is the
+        # tip side, this dial is the stadium surface (community tunable).
+        self.mu_tip = (float(_mu if _mu is not None
+                             else _param(params, "MU_TIP_DEFAULT", 0.135))
+                       * _param(params, "MU_TIP_SCALE", 1.0))
         # Facet half-angle of the exact facet+cap tip surface (Phase B):
         # the lean angle where contact transitions from the facet rim to
         # the spherical zone (tipcontact.facet_half_angle's scalar twin).

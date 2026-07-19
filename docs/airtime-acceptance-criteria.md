@@ -131,3 +131,9 @@ with the recorded `vz` must FAIL continuity.
   single-continuous-arc assumption. Replaced with two coarser, bounce-
   tolerant checks (never monotonically rising; vz not perfectly constant)
   that still cleanly catch the self-tests' fabricated pathological cases.
+
+## Changelog — 2026-07-19: Phase B — wall scenario launch follows score_wall
+
+The canonical wall-strike scenario launch moved 650 -> 740 mm/s with
+score_wall's re-anchor (Coulomb slip friction now brakes the approach).
+No criterion logic changed.

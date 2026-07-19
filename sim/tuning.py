@@ -72,30 +72,19 @@ PARAM_SPECS = [
        "(pre-rigid-body-port behavior); higher = wobblier, more dramatic "
        "hits, and taller-COM tops feel it more."),
 
-    # ---- Tip Drive & Movement (how the bit converts spin into travel) ----
-    _p("K_TIP_DRIVE", "Tip Drive & Movement", 0.0, 1.0,
-       "Drive gain: how hard tip friction propels lateral travel. Higher = "
-       "flat-type tips charge around instead of parking."),
-    _p("K_TIP_DAMP", "Tip Drive & Movement", 0.0, 3.0,
-       "Rolling resistance on drive velocity (1/s). At 0 a driven top "
-       "glides without decelerating — raise for sluggish, grippy floors."),
-    _p("TIP_SAT_MM", "Tip Drive & Movement", 0.1, 10.0,
-       "Tip-radius half-saturation (mm): how quickly bigger contact patches "
-       "stop adding drive force. Fallback for flat/rubber/unknown tips — "
-       "point/ball use their own fixed offset regardless of this dial."),
-    _p("TIP_SAT_EXP", "Tip Drive & Movement", 1.0, 2.5,
-       "Saturation curve sharpness. Higher = a needle-thin tip anchors much "
-       "harder (near-zero drive). Only affects point/ball tips — flat, "
-       "rubber, and unknown tips ignore this dial entirely (they use a "
-       "fixed exponent of 1.0), so it will show no effect on those bodies."),
-    _p("TIP_DRIVE_BIAS_RAD", "Tip Drive & Movement", 0.0, 0.3,
-       "Small outward steering bias on the drive direction (rad)."),
-    _p("K_TIP_BITE", "Tip Drive & Movement", 0.0, 0.5,
-       "Radial climb/bite gain: converts spin into up-slope climb when the "
-       "top tracks the dish (wall-riding aggression)."),
-    _p("TIP_BITE_DEFAULT", "Tip Drive & Movement", 0.0, 1.0,
-       "Default bite coefficient for combos whose bit reports none "
-       "(0 = pure skate, ~1 = gear-tooth grip)."),
+    # ---- Tip Drive & Movement (unified contact model, Phase B 2026-07-19:
+    #      travel comes from the same Coulomb friction that drains spin —
+    #      the old K_TIP_DRIVE/TIP_SAT_*/bite dials are retired) ----
+    _p("A_PATCH_MAX_MM", "Tip Drive & Movement", 0.3, 3.0,
+       "Elastic load-patch cap (mm) on the spinning-patch friction terms: "
+       "smaller = less drilling drain AND less spin-lubrication (grippier, "
+       "stronger braking); bigger = flat tips glide freer but grind spin "
+       "faster when upright. The real Phase-C calibration surface."),
+    _p("MU_TIP_SCALE", "Tip Drive & Movement", 0.2, 3.0,
+       "Global floor-friction multiplier on every body's measured mu_tip: "
+       "friction is a tip-material x floor-material pair, and this dial is "
+       "the stadium surface. Lower = slick floor (launches carry, tops "
+       "glide, gentler spin drain); higher = grippy floor."),
     _p("MU_TIP_DEFAULT", "Tip Drive & Movement", 0.01, 0.8,
        "Default tip-floor friction when the bit mesh is unmeasurable. "
        "Feeds BOTH spin drain and drive force."),
@@ -192,12 +181,6 @@ PARAM_SPECS = [
        "alone barely drains spin. Range widened 2026-07-11 (Phase 1a of "
        "the rigid-body port) for the recalibrated default (6e-4, was "
        "1.5e-5 under the old heuristic model).", step=1e-6),
-    _p("K_TIP_TORQUE", "Spin & Stamina", 0.0, 2.0,
-       "Legacy (2026-07-11): no longer drives spin decay directly — the "
-       "rigid-body engine's actual stamina dial is K_DRAG_RESID above. "
-       "This only feeds the alpha_tip_coeff trajectory metadata field, "
-       "read by score_drive.py's not-yet-ported energy-ledger formula "
-       "(Phase 1c)."),
     _p("SPIN_TOPPLE_RPM", "Spin & Stamina", 10.0, 800.0,
        "Spin floor (RPM): below this the top sleeps out."),
     _p("LEAN_TOPPLE_RAD", "Spin & Stamina", 0.2, 1.4,
@@ -209,8 +192,9 @@ PARAM_SPECS = [
     _p("K_WOBBLE_FREQ_SPIN", "Spin & Stamina", 0.0, 0.02,
        "Wobble frequency added per rad/s of spin (Hz)."),
     _p("LEAN_0_RAD", "Spin & Stamina", 0.0, 0.3,
-       "Baseline lean at launch (rad) — sets the tip contact offset that "
-       "feeds both drive and drain."),
+       "Baseline lean at launch (rad). Unit-1/simulate.py only since "
+       "Phase B — battle.py's exact contact solve needs no lean floor "
+       "(the facet rim provides the near-upright lever)."),
 ]
 
 TUNABLE = {s["name"] for s in PARAM_SPECS}

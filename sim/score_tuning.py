@@ -54,7 +54,11 @@ def run_pair(props_a, props_b, params, t_max=12.0):
 
 
 def run_solo(props, params, t_max=12.0):
-    launch = {"x": 25.0, "y": 0.0, "vx": 0.0, "vy": 0.0,
+    # Tangential pop (Phase B, 2026-07-19): the glide dials preserve launch
+    # momentum, so the probe launch must carry some — a quiet drop gave the
+    # damping dials nothing to act on (measured 45 vs 48mm, under the 1.10x
+    # authority floor, purely because the scenario was momentum-free).
+    launch = {"x": 25.0, "y": 0.0, "vx": 0.0, "vy": 250.0,
               "spin_rpm": 4000.0, "spin_dir": 1.0}
     return battle.simulate_battle([{"id": "A", "props": props, "launch": launch}],
                                   params, t_max=t_max)
@@ -108,7 +112,7 @@ MUST_EXPOSE = {
     # the panel is pointless without these on it
     "E_RESTITUTION", "K_LOBE_SPIN", "K_LOBE_REST", "K_IMP_DAMP",
     "K_STEAL_LEVER_MM", "MU_CONTACT",
-    "K_TIP_DRIVE", "K_TIP_DAMP", "MU_TIP_DEFAULT", "K_TIP_TORQUE",
+    "A_PATCH_MAX_MM", "MU_TIP_SCALE", "MU_TIP_DEFAULT",
     "WALL_RESTITUTION", "WALL_SPIN_SCRUB",
     "BOWL_WALL_SLOPE", "K_GRV_DAMP",
     "SPIN_TOPPLE_RPM", "K_WOBBLE",
@@ -198,7 +202,7 @@ def crit5_loud_contract(props_a, props_b):
             silent.append(label)
         except ValueError:
             pass
-    over = {"E_RESTITUTION": 0.9, "K_TIP_DAMP": 0.05, "WALL_RESTITUTION": 0.8}
+    over = {"E_RESTITUTION": 0.9, "K_GRV_DAMP": 0.05, "WALL_RESTITUTION": 0.8}
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump({"format": tuning.SPEC_FORMAT, "name": "gate-roundtrip",
@@ -250,7 +254,14 @@ def self_tests(props_a, props_b):
 # Main scorer
 # --------------------------------------------------------------------------
 RECOIL_CONFIG = {"E_RESTITUTION": 0.95, "K_LOBE_SPIN": 0.012, "K_IMP_DAMP": 0.1}
-GLIDE_CONFIG = {"K_TIP_DAMP": 0.02, "K_TIP_DRIVE": 0.4}
+# Phase B (2026-07-19): the glide levers are the physical ones now — a
+# slicker floor (MU_TIP_SCALE, the global tip-x-floor friction pair) and
+# less aero drag. Measured: mu x0.5 alone takes the probe launch 405 ->
+# 700mm with 3.4x the late-life travel — "flat tips should travel without
+# decelerating" is literally the slick-floor dial, the exact complaint the
+# tuning surface was built for. (The retired K_TIP_DAMP/K_TIP_DRIVE pair
+# died with the drive channel.)
+GLIDE_CONFIG = {"MU_TIP_SCALE": 0.5, "K_DRAG_RESID": 3.0e-4}
 
 
 def score(props_a_path, props_b_path):

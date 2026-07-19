@@ -240,16 +240,16 @@ unknown-bit body in that regime; default now 8.0.
 
 ## Explicitly not covered here
 
-- **The battle.py swap (Phase B).** Wiring this model into `battle.py`'s
-  substep loop, retiring the drive channel (`K_TIP_DRIVE`, `TIP_SAT_MM*`,
-  `TIP_SAT_EXP`, the rolling-ceiling throttle) and re-anchoring the gates
-  written around it (`score_drive.py` crit3/4/7 in particular, plus both
-  energy-honesty gates) is a separate, larger initiative. Known behavioral
-  deltas to expect: the exact contact solve gives offset
-  `max(r_flat, r_curv·sinθ)` where battle.py uses `min(...)` — small in
-  absolute terms but the facet-rim regime (leaned flat tips) gains a real
-  lever arm, and the `LEAN_0_RAD` +0.05 floor becomes unnecessary (the rim
-  provides the θ→0 lever; drilling handles exactly-upright).
+- **The battle.py swap — LANDED 2026-07-19 (Phase B, same day).** The
+  drive channel is retired, battle.py's `_contact_torque_force` is a
+  parity-gated scalar port of this model (criterion 8), and every
+  downstream gate was re-anchored — see this doc's Phase B changelog,
+  `docs/drive-acceptance-criteria.md`'s rewrite changelog, and CLAUDE.md.
+  battle.py keeps two documented layers on top of the pure model: grip
+  (`contact_tilt_factor` scales the traction N; the gravity-pivot term
+  keeps full m·g) and the flat-Earth contact approximation (lean is
+  measured against the WORLD vertical, not the local dish normal — a
+  slope-relative contact frame remains future work).
 - **Liftoff, bounce, airborne.** Quasi-static contact only; the vertical DOF
   (Phase 2 airtime substrate) reconnects in Phase B.
 - **Aero drag, bowls/dish geometry, two-body collision, wall strikes** — all

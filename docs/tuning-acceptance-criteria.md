@@ -90,3 +90,17 @@ flag a poisoned catalog entry smuggling in a blocklisted solver constant.
   pipeline + headless CLI + this gate. Autopilot smoke extended: stage 20
   builds the panel from a live `tuning_spec` fetch and tags the match
   request with a default-valued override (`AUTOPILOT TUNING: panel ok`).
+
+## Changelog — 2026-07-19: Phase B — drive dials retired, floor dials added
+
+The "Tip Drive & Movement" group lost its authored-drive dials
+(K_TIP_DRIVE/K_TIP_DAMP/TIP_SAT_MM/TIP_SAT_EXP/TIP_DRIVE_BIAS_RAD/
+K_TIP_BITE/TIP_BITE_DEFAULT, plus Spin & Stamina's legacy K_TIP_TORQUE) —
+the unified contact model computes travel from the same friction that
+drains spin. New dials: MU_TIP_SCALE (global floor-friction multiplier —
+friction is a tip x floor pair and this is the floor side; the new "flat
+tips should travel" lever, measured 1.7x travel at 0.5) and A_PATCH_MAX_MM
+(elastic spinning-patch cap, the Phase-C calibration surface). crit4's
+GLIDE_CONFIG is now {MU_TIP_SCALE: 0.5, K_DRAG_RESID: 3e-4} and its probe
+launch carries tangential momentum (a quiet drop gave damping dials
+nothing to act on). MUST_EXPOSE updated accordingly.

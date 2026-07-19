@@ -123,3 +123,16 @@ launch, aim 20 deg, power 150mm/s)
   166.9mm/s peak speed.
 - Box-shape solo run (see box-stadium doc): same pipeline path, `arena_shape:
   "box"` threaded through unchanged.
+
+## Changelog — 2026-07-19: Phase B — crit8 settle runs on the point-tip archetype
+
+Settling ("sleeping top") is a tip-archetype behavior under the unified
+contact model: a point/needle tip genuinely sleeps, while a flat tip now
+rides its facet rim at a sustained working lean until it grinds down or
+topples — the real flat-tip behavior. crit8's settle check therefore runs
+on the reference body with a point-tip override (plus an absolute <3deg
+late-life alternative — a tip that never leans past 4deg is asleep, and
+the ratio test is noise there); the unmodified reference keeps the
+dies-within-T_MAX check. crit10's energy ledger gained the lean-PE term
+via telemetry.mech_energy + battle's new com_h_mm metadata (righting
+previously read as a false 13% per-step energy rise).

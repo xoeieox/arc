@@ -70,19 +70,23 @@ names and non-numbers fail loudly; nothing is silently ignored.
 **"Recoil is underweighted."** Raise `E_RESTITUTION` (0.55 default; the
 bounce of every hit) and `K_LOBE_SPIN` (0.004; how much RPM and blade shape
 add to the impulse — the "attackers hit HARD" dial), and lower `K_IMP_DAMP`
-(0.5; how fast the floor eats knockback — lower carries the recoil farther).
+(0.1; how fast the floor eats knockback — lower carries the recoil farther).
 `K_LOBE_REST` adds shape-dependent springiness on top; `WALL_RESTITUTION`
-does the same for rim hits. The gate's probe (`0.95 / 0.012 / 0.1`) already
-lands a ~1.4× harder first hit.
+does the same for rim hits. The gate's probe already lands a ~1.3× harder
+first hit.
 
-**"A flat tip should travel, not park — and tilt should add speed."** Lower
-`K_TIP_DAMP` (0.3 default; at 0 a driven top glides without decelerating)
-and raise `K_TIP_DRIVE` (0.12; propulsion per unit of tip friction).
-`MU_TIP_DEFAULT` and `TIP_R_FLAT_DEFAULT_MM` set how much grip/patch an
-unmeasured bit gets; `K_TIP_BITE` converts spin into up-slope climb when the
-top leans into the dish (the "tilt adds speed" channel), and
-`TIP_DRIVE_BIAS_RAD` steers the drive outward. Note the drive is capped by
-the rolling ceiling `|v| ≤ spin × contact offset` — physics, not a dial.
+**"A flat tip should travel, not park."** (Phase B, 2026-07-19: travel now
+comes from the SAME Coulomb friction that drains spin — the unified
+tip-contact model, `sim/tipcontact.py` — so the old drive dials are gone.)
+The slick-floor dial is `MU_TIP_SCALE` (1.0 default; friction is a
+tip-material × floor-material pair, and this is the floor side — at 0.5 the
+gate's probe launch travels 1.7× as far with 3.4× the late-life movement).
+`A_PATCH_MAX_MM` (1.0) caps the elastic spinning-patch: smaller = grippier
+and less upright drilling drain; bigger = flat tips glide freer but grind
+spin faster when parked upright. `K_GRV_DAMP` is rolling resistance on the
+grounded channel; `MU_TIP_DEFAULT`/`TIP_R_*_DEFAULT_MM` cover unmeasured
+bits. Travel direction, magnitude, and the rolling ceiling all emerge from
+slip geometry now — physics, not dials.
 
 When a config feels right, `python sim/score_*.py` runs the automated gates
 against DEFAULTS only, so your config can't break them — but running

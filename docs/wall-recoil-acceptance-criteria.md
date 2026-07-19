@@ -138,3 +138,11 @@ cleanly regardless of that background — measured delta grows
 0.50->0.82->1.35deg — and re-running the 2x case with
 `K_COLLISION_LEVER_FRAC=0` collapses the delta to ~0.00deg, proving
 attribution. All 6 criteria pass.
+
+## Changelog — 2026-07-19: Phase B — canonical strike launch 650 -> 740 mm/s
+
+The unified contact model's Coulomb slip friction brakes the approach
+(Contensou-lubricated, but real), so 650mm/s no longer reaches the rim
+inside the strike window; measured window at 3000rpm is ~740-770 (149-218
+mm/s arrival), with faster launches legitimately climbing out (ring-out
+preserved, crit4 unchanged). No criterion logic changed.
