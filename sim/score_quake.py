@@ -209,11 +209,14 @@ def crit4_energy_honesty(props, params, drain_scale=2.0, tol_frac=0.4):
 
 
 def crit5_rolling_ceiling(props, params):
-    """Quake doesn't break the pre-existing drive-channel rolling ceiling
-    (|v_drv| <= |spin|*a_tip) — reuses score_drive.py's own criterion
-    against a quake-tip body, a direct regression check."""
+    """Quake doesn't break the grounded channel's physics bound — reuses
+    score_drive.py's Coulomb-cone acceleration criterion (Phase B
+    replacement for the retired rolling-ceiling clamp; quake_event steps
+    are excluded inside the criterion itself, since a quake kick is a
+    separately-gated impulsive injection) against a quake-tip body, a
+    direct regression check."""
     traj = _run_quake(props, clone_params(params), t_max=30.0)
-    return score_drive.crit4_rolling_ceiling(traj, params.LEAN_0_RAD)
+    return score_drive.crit3_coulomb_bound(traj, params)
 
 
 def crit6_umbrella(params_path, props_path, skip=False):
@@ -321,7 +324,8 @@ def score(props_path, params_path, skip_umbrella=False):
               f"rad/s (2x K_QUAKE_DRAIN)  ratio={r4['ratio']:.2f}  [capped-drain fails: ok]")
     else:
         print(f"{tag(r4)} 4. Energy honesty     ({r4.get('why')})")
-    print(f"{tag(r5)} 5. Rolling ceiling    worst_ratio={r5.get('worst_ratio', 'n/a')}")
+    print(f"{tag(r5)} 5. Coulomb bound      "
+          f"worst_accel_frac={r5.get('worst_accel_frac', 'n/a')}")
     print(f"{tag(r6)} 6. Umbrella           {r6['detail']}")
     print("━" * w)
     verdict = "PASS" if n_pass == len(results) else f"{n_pass}/{len(results)} PASS"

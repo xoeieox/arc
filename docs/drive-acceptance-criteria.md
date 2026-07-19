@@ -16,70 +16,135 @@ lifetime for speed.
 
 ## The model (sim/battle.py; simulate.py deliberately frozen)
 
-A leaned top contacts the bowl at a point offset `a_tip` from its spin axis:
+**Phase B (2026-07-19): the unified tip-contact model** — the heuristic drive
+channel (`K_TIP_DRIVE` saturation curves, per-tip-type `TIP_SAT_*` constants,
+outward bias, bite, hard rolling-ceiling clamp) is retired. Translation and
+rotation now share ONE law (`battle._contact_torque_force`, a parity-gated
+scalar port of `sim/tipcontact.py` — see `docs/tipcontact-acceptance-
+criteria.md`):
 
 ```
-a_tip   = min(tip_r_flat, tip_r_curv * sin(lean + LEAN_0_RAD))   [mm]
-tau_tip = mu_tip * m * g * a_tip                # Coulomb tip torque
-drain   : dspin/dt -= sign(spin) * K_TIP_TORQUE * tau_tip / I_spin   (unthrottled)
-drive   : a_cmd = K_TIP_DRIVE * (tau_tip / I_spin) * a_tip, along
-          sign(spin)*(sin psi, -cos psi) + small outward bias (psi = lean_az),
-          slip-faded and hard-capped at the rolling ceiling |v_drv| <= |spin|*a_tip
+contact  : exact facet+cap lowest-point solve (rim offset r_flat below the
+           facet half-angle; r_curv*sin(lean) on the zone above it)
+slip     : v_com(total) + omega x r_contact, horizontally projected
+F        : -mu*N * slip / sqrt(|slip|^2 + (a_eff*w_z)^2 + LAMBDA^2)
+           applied to the COM (the vx_drv grounded channel) AND as torque
+drilling : -(2/3)*mu*N*a_eff, Contensou-starved by translation slip
 ```
 
-The drive lives in its own velocity channel (`vx_drv/vy_drv`, emitted per step
-as `vdx/vdy`) so the ceiling never eats collision knockback. The drain is the
-energy source: translation is always paid for out of spin (<10% of the drain at
-the ceiling), which also moves most of battle.py's spin decay from the authored
-quadratic onto the physical Coulomb term (`K_DRAG_RESID` keeps the remainder).
-`tip_r_flat_mm` / `tip_r_curv_mm` / `mu_tip` are measured from the bit mesh by
-`sim/analyze.py` (`tip_metrics`), never authored; combos without a measurable
-bit get documented defaults (defaults-not-zero, so an unknown bit still moves).
-`simulate.py` keeps the original single-K_DRAG law: the Godot pipeline runs
-battle.py for everything, and the Unit-1 gate stays byte-identical.
+`N = m*g*grip` (dish-alignment grip factor unchanged; airborne suspends
+contact). The dish's in-plane gravity feeds the SAME grounded channel — the
+old split measurably produced an opposing-channels standoff that parked every
+top. Travel direction, magnitude, and the rolling ceiling all EMERGE from
+slip geometry; the Contensou patch coupling ("a spinning patch is
+lubricated") is what lets flat tips carry launch momentum. `tip_r_flat_mm` /
+`tip_r_curv_mm` / `mu_tip` are measured from the bit mesh by `sim/analyze.py`
+(`tip_metrics`), never authored; `A_PATCH_MAX_MM` caps the spinning-patch
+terms at the elastic load-bearing patch. `simulate.py` keeps the original
+single-K_DRAG law: the Godot pipeline runs battle.py for everything, and the
+Unit-1 gate stays byte-identical.
 
 ## Criteria
 
-1. **Sustained travel** — Reference A solo (3000 rpm, quiet launch): every 10s
-   window of [5s, 0.9·death] has mean |v| ≥ 5 mm/s, some window reaches
-   ≥ 20 mm/s, and no 3s stretch sits within a 5mm RMS radius while spin is
-   healthy. *Dynamic self-test:* the same metric must FAIL with
-   `K_TIP_DRIVE=0` (proves it catches the original translate-then-park bug).
-2. **Tip-response ordering** — identical body, three tips (point/flat/rubber):
-   mid-life mean speed strictly increases (≥10% per step) and lifetime strictly
-   decreases (rubber ≤ 0.75× point) — the calibration corpus'
-   mobility-vs-stamina tradeoff, from tip fields alone. *Self-test:* swapping
-   point and rubber tip fields must swap the measured ordering.
-3. **Energy ledger** — from emitted steps only, outside wall contact: total
-   ½I·spin² + ½m|v_drv|² never rises, and each step's drive-KE gain fits the
-   drain budget alpha·a_tip·I·|spin|·dt. *Self-test:* a fabricated trajectory
-   with rising drive KE at constant spin must FAIL.
-4. **Rolling ceiling** — |v_drv| ≤ 1.05·|spin|·a_tip at every emitted step,
-   with a_tip rebuilt by the scorer from emitted lean + body tip metadata.
-   *Self-test:* a fabricated 2×-ceiling step must FAIL.
+Canonical scenario: rim-side spawn with a tangential push (x=-60, vy=300
+mm/s, 3000 rpm) — a real launcher always imparts translation; a top placed
+dead-still at the pocket legitimately settles, in the sim as in reality.
+
+1. **Sustained travel** — Reference A solo: every 10s window of
+   [5s, 0.9*death] has mean |v| >= 5 mm/s, some window reaches >= 12 mm/s,
+   and no 3s stretch sits within a 5mm RMS radius while spin is healthy.
+   *Dynamic self-test:* the same metric must FAIL a genuinely parked run (a
+   quiet drop at the box stadium's dead center — the model's real parked
+   state).
+2. **Tip-response ordering** — identical body/launch, three tips
+   (point/flat/rubber, sharp-edged fixtures: r_curv = r_flat for flat and
+   rubber — huge r_curv fixtures are literal tippe-tops under the exact
+   contact solve): mid-life mean total speed must give flat AND rubber each
+   >= 2x point, and lifetime strictly decreases point > flat > rubber with
+   rubber <= 0.85x point. Higher mu buys drive only up to Contensou
+   saturation (measured flat-vs-rubber speed gap is a few %), so the surplus
+   mostly costs life — the mobility-vs-stamina tradeoff, from tip geometry
+   alone. *Self-test:* swapping point and rubber tip fields must swap the
+   measured ordering.
+3. **Coulomb acceleration bound** — from emitted steps only (wall-zone,
+   airborne, and quake-event steps excluded): the grounded channel's speed
+   never grows faster than 1.10x the Coulomb cone + dish pull,
+   d|v_drv|/dt <= 1.10*(mu*G + G*dish_slope-pull). Replaces the old
+   alpha_tip_coeff drain-budget ledger (K_TIP_TORQUE proxy retired).
+   *Self-test:* a fabricated 3000 mm/s^2 channel acceleration must FAIL.
+4. **Friction braking** — box stadium (no dish forces), flat fixture,
+   1000 rpm, launched at 420 mm/s: |v| falls below 0.25x launch within 1.0s,
+   stays below through 3.0s, and deceleration never exceeds the Coulomb cone
+   + impulse-decay bound. The physical replacement for the old hard
+   rolling-ceiling clamp (friction brakes super-rolling translation instead
+   of a scripted cap). *Dynamic self-test:* `battle.K_TIP_COUPLE = 0` (the
+   pre-Phase-B torque-only split) must FAIL — only K_IMP_DAMP then acts and
+   the speed at 1s is ~90% of launch.
 5. **Spin cost** — driven |spin(t)| never exceeds the residual-drag-only
-   baseline (the drain is really there), and battle-side t_half stays in
-   (10, 90)s for BOTH reference fixtures.
-6. **Umbrella no-regression** — `score.py` (on the frozen Unit-1 fixture),
+   (aero) baseline, and battle-side t_half stays in (1, 20)s for BOTH
+   reference fixtures (unchanged from the rigid-body-port re-band; the
+   unified drain only ADDS to aero, so the envelope claim is unchanged).
+6. **Umbrella no-regression** — `score.py` (frozen Unit-1 fixture),
    `score_collision.py`, `score_match.py`, `score_stats.py` all still exit 0.
-   (`score_collision.py` criterion 2's decay baseline was repaired to
-   integrate the combined quadratic+Coulomb law numerically — the one landed
-   scorer this change touches.)
-7. **Point anchoring** — a true point/needle tip's solo-run drive-channel
-   mid-life speed must be ≤ 1.5% of a flat tip's, on the SAME body (a
-   MAGNITUDE bound, distinct from criterion 2's ordering-only check — an
-   ordering alone doesn't rule out "barely less driven than flat"). *Dynamic
-   self-test:* reverting BOTH `TIP_SAT_MM_BY_TYPE` (cleared) AND
-   `TIP_SAT_EXP` (back to 1.0) together must FAIL.
+7. **Point anchoring** — a true point/needle tip on the SAME body and launch:
+   mid-life speed <= 0.35x the flat tip's AND lifetime >= 2.0x the flat's.
+   The old 0.015 speed ratio was manufactured by the retired TIP_SAT
+   suppressors on an isolated drive channel; the new bound is pure geometry
+   (measured 0.28 / 2.17x) and the paired life bound keeps "anchors" strong:
+   holds its ground AND outlasts. *Dynamic self-test:* giving the point
+   fixture the flat's tip geometry (label and mu unchanged) must FAIL —
+   anchoring is geometry-driven, not label-driven.
 
-## Landed numbers (2026-07-03, K_TIP_TORQUE=0.6, K_DRAG_RESID=1.5e-5,
-K_TIP_DRIVE=4.0, K_TIP_DAMP=1.0, TIP_DRIVE_BIAS_RAD=0.25)
+## Landed numbers (2026-07-19, Phase B: unified contact model,
+K_DRAG_RESID=6e-4, A_PATCH_MAX_MM=1.0, K_IMP_DAMP=0.1)
 
-- Reference A (flat 4.34mm tip): min/max 10s-window speed 7.4/46.0 mm/s,
-  t_half 47.8s, topple death at 63.8s. Reference B (defaults): t_half 50.2s.
-- Tip triplet on the Reference A body: point 1.7 mm/s / 287s life;
-  flat 41.4 mm/s / 50s; rubber 125.1 mm/s / 24s.
-- Collision gate crit-4 contour margin with the drive on: 53% (was 17%).
+- Reference A (flat 4.34mm tip): min/max 10s-window speed 12.4/15.1 mm/s,
+  t_half 3.2s, topple death at 33.5s (rides its rim at lean ~0.35 — the
+  mobile, fragile attack archetype). Reference B (defaults): t_half 6.7s,
+  sleep-out at 95.3s wandering at ~19 mm/s (the stamina archetype).
+- Tip triplet on the Reference A body: point 5.7 mm/s / 110s life;
+  flat 20.3 mm/s / 51s; rubber 21.0 mm/s / 39s.
+- Braking scenario: 420 mm/s falls to 18.5 mm/s at 1.0s (bound 105).
+
+## Changelog — 2026-07-19: Phase B — the unified tip-contact model replaces the drive channel
+
+The whole gate was rewritten for the Phase B swap (see
+`docs/tipcontact-acceptance-criteria.md` and CLAUDE.md for the engine side):
+the drive channel this gate originally scored no longer exists. Every
+criterion kept its INTENT (no parking, tip differentiation, energy honesty,
+no super-physical translation, spin pays, needle anchors) but was re-anchored
+to the unified model:
+
+- Canonical scenario gained a tangential launch component. Measured basis: a
+  quiet near-center launch legitimately settles under the honest model (and
+  under reality), and the dish sloshes even a friction-severed body around
+  for free — so "sustained travel from nothing" was testing launcher physics,
+  not tip physics.
+- crit1 v_peak 20 -> 12 mm/s (the pumped drive-channel speeds are gone;
+  measured healthy wander 12-15 mm/s). Its self-test became a real
+  parked-run check: severing the force coupling can no longer produce
+  parking (the dish moves the body), so the coupling discrimination moved
+  into crit4 where it belongs.
+- crit2's speed metric moved from the vdx/vdy channel back to total
+  velocity (the grounded channel now carries dish-orbit motion too — no
+  emitted channel isolates "tip drive", and total travel IS the claim), the
+  >=10% strict speed ladder became "flat and rubber each >= 2x point"
+  (measured flat/rubber gap ~3% — mu saturates under Contensou coupling),
+  and the fixtures' r_curv values were fixed (50/40mm put the curvature
+  center above the COM: literal tippe-tops under the exact solve).
+- crit3 (energy ledger) became the Coulomb acceleration bound: the
+  alpha_tip_coeff budget formula died with K_TIP_TORQUE; the honest
+  emitted-trajectory bound is the friction cone + dish pull.
+- crit4 (rolling ceiling) became the braking scenario: the ceiling is no
+  longer a clamp to verify — it emerges (slip self-limits) — so the gateable
+  claim is that friction genuinely brakes super-rolling translation, with
+  the severed-coupling model as the dynamic counterexample.
+- crit7 0.015 -> 0.35 speed ratio + a new >= 2x life bound (the old number
+  measured the authored suppressors, not physics; measured geometric ratio
+  0.28/2.17x). Self-test became a geometry swap (the old one monkey-patched
+  constants that no longer exist).
+- score_quake.py crit5 (which called crit4 directly) now calls the Coulomb
+  bound; quake_event steps are excluded inside the criterion.
 
 ## Changelog — 2026-07-03 (later): stadium-physics revision of the force law
 
