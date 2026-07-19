@@ -575,6 +575,45 @@ first (`numpy`, `trimesh`, `matplotlib`).
    live playtest (currently blocked by the battle-mode preload/timeout
    issue noted above).
 
+   Unified tip-contact model, Phase A LANDED 2026-07-19 (7/7 PASS + 4
+   severed-mechanism self-tests, `sim/score_tipcontact.py`), direct owner
+   request to rebuild tip physics "ground up from first principles" instead
+   of an elaborate calibration rig: `sim/tipcontact.py` is a standalone
+   model — ONE regularized Coulomb law at a geometrically exact contact
+   point, applied to BOTH COM translation and rotation — the eventual
+   replacement for battle.py's split model (slip friction consumed as
+   torque-only + the hand-tuned drive channel; battle.py's slip also omits
+   `v_com`, so a sliding non-spinning body never brakes). Landed exactly
+   like `rigidbody.py` was: gated in complete isolation against closed-form
+   physics (sphere spin-release `v_f=(2/7)w0*R` and slide-no-spin
+   `(5/7)v0`, both magnitude AND direction; the owner's tilt-sweep
+   experiment verbatim — `v_f(theta)=(2/7)w0*R*sin(theta)` is EXACT for a
+   uniform sphere; drilling-ramp `(2/3)mu*m*g*r_flat/I3`; precession rate
+   both spin polarities) before any game code is touched — zero game-code
+   changes in this landing, so no behavior shift yet. Tip surface = facet
+   of radius r_flat truncating a sphere of radius r_curv (exactly what
+   `analyze.py::tip_metrics` measures); a uniform sphere is the degenerate
+   case, so the sphere ladder validates the exact code path ball tips use.
+   Two findings Phase B must absorb: the exact lowest-point solve gives
+   contact offset `max(r_flat, r_curv*sin(theta))` where battle.py's
+   heuristic uses `min(...)` (a different surface — leaned flat tips gain a
+   real rim lever arm, `LEAN_0_RAD`'s +0.05 floor becomes unnecessary), and
+   the effective precession pivot is the tip's center of curvature
+   (`r_eff = com_h - r_curv*cos(alpha_f)`, 25-33% off the naive `com_h`
+   lever at game scales). Shape differentiation now EMERGES at identical
+   friction: needle/ball/flat path-length separate 3.3x/2.4x and the flat
+   drains spin 60-200x faster than rounded tips, from geometry alone —
+   needle-vs-ball spin-life ordering is deliberately NOT gated (both run
+   near-rolling with sub-1% parameter-delicate drains; see the acceptance
+   doc). `sim/tipcontact_lab.py` (tilt-sweep/shapes/single -> JSON+PNG in
+   gitignored `runtime/tipcontact/`) is the owner-facing version of the
+   experiment ladder. Phase B (battle.py swap behind a flag; expect
+   re-anchoring of `score_drive.py` crit3/4/7 + both energy-honesty gates,
+   which are written around the current drive channel) and Phase C (video
+   calibration — now fitting ~3 physical numbers, mu per tip material /
+   patch radius / rolling resistance, instead of 39 heuristic dials) are
+   future sessions' work. Gate: `docs/tipcontact-acceptance-criteria.md`.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -625,6 +664,11 @@ sim/
   simulate.py      # single top: props.json -> trajectory.json (Unit 1, untouched)
   rigidbody.py     # generic quaternion+Euler's-equations RK4 rotational integrator
                    #  (+ scalar rotation-only fast path); battle.py's rotational core
+  tipcontact.py    # unified tip-contact model (Phase A, standalone): exact
+                   #  facet+cap contact-point solve, ONE Coulomb law -> COM force
+                   #  AND torque, drilling friction; not yet wired into battle.py
+  tipcontact_lab.py# owner-facing experiment CLI (tilt-sweep/shapes/single) ->
+                   #  JSON+PNG plots in gitignored runtime/tipcontact/
   battle.py        # multi-body segments: contour collision, spin-steal, vertical
                    #  (airtime) DOF (schema v2)
   match.py         # BYO loader + launch-log runner + win-condition decider
@@ -658,6 +702,10 @@ sim/
   score_rigidbody.py   # rigid-body engine gate (4 criteria: torque-free conservation/
                        #  fast-spin precession direction+rate/quaternion normalization/
                        #  torque-injection ramp — gates rigidbody.py standalone)
+  score_tipcontact.py  # tip-contact gate (7 criteria vs closed-form sphere/rolling/
+                       #  tilt-sweep/drilling/precession physics + energy ledger,
+                       #  + 4 severed-mechanism self-tests — gates tipcontact.py
+                       #  standalone, no game code touched)
   score_airtime.py     # vertical DOF (airtime) gate (7 criteria + ballistic-
                        #  consistency/continuity/energy-injection self-tests;
                        #  umbrellas score.py/collision/wall/stadium/solo)

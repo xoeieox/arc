@@ -1,0 +1,277 @@
+"""sim/tipcontact.py — unified tip-contact model (Phase A of the tip-physics
+initiative).
+
+ONE friction law at a geometrically exact contact point, applied to BOTH the
+center of mass (translation) and rotation — replacing, eventually, battle.py's
+split model where slip-Coulomb friction feeds only a torque and translation
+comes from a separately hand-tuned "drive channel". This module is standalone
+and game-agnostic (mirrors sim/rigidbody.py): pure functions, no params.py
+dependency, caller supplies geometry / friction / regularization. It is gated
+in isolation by sim/score_tipcontact.py against closed-form sphere and rolling
+physics (docs/tipcontact-acceptance-criteria.md) before any game code uses it.
+
+Model surface (a surface of revolution about the body symmetry axis):
+  a flat circular FACET of radius r_flat (the contact patch a flat tip rides
+  on), truncating a sphere of curvature radius r_curv whose center C sits on
+  the axis; the surviving spherical ZONE continues outward/up from the facet
+  rim. facet half-angle alpha_f = asin(r_flat / r_curv). A uniform sphere is
+  the degenerate case r_curv=R, r_flat=0, com_h=R — so the sphere ladder in
+  the gate validates the exact code path ball tips use.
+
+Exact lowest-point contact solve (theta = lean angle of the body axis):
+  theta <  alpha_f : contact at the downhill point of the facet RIM,
+                     body frame (r_flat*cos(phi), r_flat*sin(phi), -com_h)
+  theta >= alpha_f : contact on the zone at C + r_curv * down_body,
+                     C_body = (0, 0, r_curv*cos(alpha_f) - com_h)
+  theta >= lean_max: the body has rolled past the modeled surface (topple);
+                     detecting/terminating is the CALLER's job — the force
+                     function stays total and well-defined.
+The contact point is C0-continuous and the COM height h(theta) is
+C1-continuous across theta = alpha_f (verified in the acceptance doc). Note
+this exact solve gives a horizontal contact offset max(r_flat,
+r_curv*sin(theta)) — battle.py's heuristic uses min(...), which corresponds
+to a different surface; see the acceptance doc's Phase-B notes.
+
+Forces/torques (all derived — zero tuned gains):
+  * quasi-static normal force N = m*g at the contact point (flat infinite
+    ground plane, contact maintained kinematically; z_com is SLAVED to
+    h(theta), never integrated — liftoff/bounce out of scope in Phase A)
+  * normal-reaction pivot torque  tau_N = r_c x (N z_hat)   (about the COM;
+    same operand-order convention as battle.py's 2026-07-13 gravity-pivot fix)
+  * regularized Coulomb sliding friction from the FULL slip velocity
+        v_slip = (vx, vy, 0) + omega_world x r_c_world   (horizontal proj.)
+        F = -mu * N * v_slip / sqrt(|v_slip|^2 + lam^2)
+    applied to the COM (force_world) AND as a torque (r_c x F). The v_com
+    term is what battle.py's rotational path omits — without it a sliding,
+    non-spinning body would slide forever.
+  * drilling (pivot) friction over the finite facet patch:
+        tau_drill = -(2/3) * mu * N * a_eff^2 * w_z
+                    / sqrt((a_eff*w_z)^2 + lam^2)          (about world z)
+    with patch radius a_eff(theta) = max(0, r_flat - r_curv*sin(theta)) —
+    r_flat when upright, tapering to 0 at the facet/cap transition (declared
+    modeling choice; the (2/3)*mu*N*a magnitude is the uniform-pressure patch
+    integral). This is what makes an exactly-upright flat tip's spin-down
+    well-posed (and fast) while an ideal point spins forever.
+
+Known, documented approximation: drilling and rim-sliding friction are
+superposed, not solved as one combined patch integral (the exact combined
+form is elliptic); near theta ~ alpha_f this can double-count spin drain by
+up to ~1.7x. Gate margins are chosen to absorb it.
+
+Units (same as the rest of sim/): mm, grams, seconds, radians —
+forces g*mm/s^2, torques g*mm^2/s^2, G_MM_S2 = 9806.65 mm/s^2.
+
+State vector: rigidbody.py's 11-float [qw,qx,qy,qz, wx,wy,wz, x,y,vx,vy];
+integrate with rigidbody.rk4_step using make_torque_force_fn(...).
+"""
+import math
+from collections import namedtuple
+
+import numpy as np
+
+try:
+    import rigidbody as rb
+except ImportError:                                    # pragma: no cover
+    from sim import rigidbody as rb
+
+G_MM_S2 = 9806.65   # standard gravity, mm/s^2 (same value as params.G_MM_S2)
+
+# Below this axis tilt the downhill azimuth phi is numerically meaningless
+# (the world-down direction projects to ~nothing in the body xy-plane); fall
+# back to on-axis contact. Only the facet-rim regime needs the guard — the
+# cap-regime solve is well-defined at every orientation.
+PHI_TILT_GUARD = 1e-7
+
+TipGeom = namedtuple("TipGeom", ["r_curv", "r_flat", "com_h", "lean_max"])
+TipGeom.__doc__ = """Tip contact geometry (mm / rad), all caller-supplied:
+  r_curv   - curvature radius of the tip's spherical zone (analyze.py's
+             tip_r_curv_mm; a ball tip's ball radius, huge for flared tips)
+  r_flat   - radius of the flat contact facet (analyze.py's tip_r_flat_mm;
+             0 for an ideal point/ball)
+  com_h    - COM height above the ground plane when upright (facet plane)
+  lean_max - lean angle beyond which the modeled surface ends (topple);
+             pi/2 for game tips, pi for a full sphere"""
+
+
+def make_tip(r_curv, r_flat, com_h, lean_max=math.pi / 2):
+    if r_flat > r_curv + 1e-12:
+        raise ValueError("r_flat must be <= r_curv (facet truncates the sphere)")
+    return TipGeom(float(r_curv), float(r_flat), float(com_h), float(lean_max))
+
+
+def sphere_tip(radius):
+    """A uniform sphere as the degenerate tip: contact solve is exact at every
+    orientation (C coincides with the COM), so lean_max = pi."""
+    return TipGeom(float(radius), 0.0, float(radius), math.pi)
+
+
+def facet_half_angle(geom):
+    """alpha_f = asin(r_flat / r_curv): lean angle of the facet-rim/zone
+    transition. 0 for an untruncated cap (r_flat=0); pi/2 for a fully
+    truncated hemisphere (r_flat == r_curv, a sharp-edged flat tip)."""
+    if geom.r_curv <= 0.0:
+        return 0.0
+    return math.asin(min(max(geom.r_flat / geom.r_curv, 0.0), 1.0))
+
+
+def lean_of(q):
+    """Lean angle of the body symmetry axis from world vertical: acos(R33)."""
+    w, x, y, z = q
+    r33 = 1.0 - 2.0 * (x * x + y * y)
+    return math.acos(min(max(r33, -1.0), 1.0))
+
+
+def _down_body(R):
+    """World down (0,0,-1) expressed in the body frame (= -3rd row of R)."""
+    return np.array([-R[2, 0], -R[2, 1], -R[2, 2]])
+
+
+def contact_point_body(q, geom):
+    """Exact lowest world-frame point of the tip surface, in BODY frame
+    coordinates relative to the COM. Two-regime solve per the module
+    docstring; total for every orientation (callers police lean_max)."""
+    R = rb.quat_to_rotmatrix(q)
+    d = _down_body(R)
+    alpha_f = facet_half_angle(geom)
+    theta = math.acos(min(max(-d[2], -1.0), 1.0))     # lean angle
+    if theta < alpha_f:
+        # facet regime: downhill point of the facet rim
+        sin_t = math.hypot(d[0], d[1])
+        if sin_t < PHI_TILT_GUARD:
+            return np.array([0.0, 0.0, -geom.com_h])
+        return np.array([geom.r_flat * d[0] / sin_t,
+                         geom.r_flat * d[1] / sin_t,
+                         -geom.com_h])
+    # cap regime: sphere-center + r_curv * down
+    cz = geom.r_curv * math.cos(alpha_f) - geom.com_h
+    return np.array([geom.r_curv * d[0],
+                     geom.r_curv * d[1],
+                     cz + geom.r_curv * d[2]])
+
+
+def com_height(lean, geom):
+    """COM height above the ground plane at lean angle theta (contact
+    maintained). Piecewise C1: facet h = com_h*cos + r_flat*sin, cap
+    h = r_curv - (r_curv*cos(alpha_f) - com_h)*cos."""
+    alpha_f = facet_half_angle(geom)
+    if lean < alpha_f:
+        return geom.com_h * math.cos(lean) + geom.r_flat * math.sin(lean)
+    cz = geom.r_curv * math.cos(alpha_f) - geom.com_h
+    return geom.r_curv - cz * math.cos(lean)
+
+
+def patch_radius(lean, geom):
+    """Effective drilling-patch radius a_eff(theta) = max(0, r_flat -
+    r_curv*sin(theta)): the symmetric load-bearing part of the facet not yet
+    rolled off. Full r_flat upright, 0 at/after the facet/cap transition."""
+    return max(0.0, geom.r_flat - geom.r_curv * math.sin(min(lean, math.pi / 2)))
+
+
+def contact_slip_world(state, geom):
+    """Slip velocity of the tip contact point over the ground, world frame,
+    horizontal projection (the vertical component is cancelled by the ground
+    constraint by construction, so friction never works the vertical
+    channel). v_slip = (vx, vy, 0) + omega_world x r_c_world."""
+    q = rb.q_of(state)
+    R = rb.quat_to_rotmatrix(q)
+    omega_world = R @ rb.omega_of(state)
+    r_c_world = R @ contact_point_body(q, geom)
+    vx, vy = rb.vel_of(state)
+    v = np.cross(omega_world, r_c_world)
+    return np.array([vx + v[0], vy + v[1], 0.0])
+
+
+def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
+    """Total contact torque (BODY frame, about the COM) and horizontal force
+    (world frame, [Fx, Fy]) — the rigidbody.py torque_force_fn payload.
+    Terms: normal pivot torque, sliding Coulomb friction (force AND torque),
+    drilling friction. All derived from (geom, mu, lam, g); no tuned gains."""
+    q = rb.q_of(state)
+    R = rb.quat_to_rotmatrix(q)
+    omega_world = R @ rb.omega_of(state)
+    r_c_world = R @ contact_point_body(q, geom)
+
+    N = mass * g
+    # normal-reaction pivot torque about the COM: r_c x (N z_hat)
+    tau_world = np.array([r_c_world[1] * N, -r_c_world[0] * N, 0.0])
+
+    # sliding friction from FULL slip (v_com included), regularized Coulomb
+    vx, vy = rb.vel_of(state)
+    vc = np.cross(omega_world, r_c_world)
+    sx, sy = vx + vc[0], vy + vc[1]
+    denom = math.sqrt(sx * sx + sy * sy + lam * lam)
+    coeff = -mu * N / denom
+    fx, fy = coeff * sx, coeff * sy
+    # torque of the same force: r_c x F  (F horizontal)
+    tau_world[0] += -r_c_world[2] * fy
+    tau_world[1] += r_c_world[2] * fx
+    tau_world[2] += r_c_world[0] * fy - r_c_world[1] * fx
+
+    # drilling friction about world z over the facet patch
+    a_eff = patch_radius(lean_of(q), geom)
+    if a_eff > 0.0:
+        wz = omega_world[2]
+        aw = a_eff * wz
+        tau_world[2] += -(2.0 / 3.0) * mu * N * a_eff * aw / math.sqrt(
+            aw * aw + lam * lam)
+
+    tau_body = R.T @ tau_world
+    return tau_body, np.array([fx, fy])
+
+
+def make_torque_force_fn(geom, mu, lam, g=G_MM_S2):
+    """Closure with rigidbody.py's exact torque_force_fn signature, for
+    rigidbody.rk4_step / integrate_step."""
+    def torque_force_fn(state, I_diag, mass):
+        return tip_torque_force(state, I_diag, mass, geom, mu, lam, g)
+    return torque_force_fn
+
+
+def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2):
+    """Instantaneous power dissipated by friction (<= 0 always): sliding
+    F . v_slip plus drilling tau_z * omega_z. Exported so the gate's energy
+    ledger closes against the model's own accounting (the normal pivot torque
+    is workless against the constraint: its rotational work is exactly
+    -m*g*dh/dt, i.e. the PE exchange, in both contact regimes)."""
+    q = rb.q_of(state)
+    R = rb.quat_to_rotmatrix(q)
+    omega_world = R @ rb.omega_of(state)
+    r_c_world = R @ contact_point_body(q, geom)
+    N = mass * g
+
+    vx, vy = rb.vel_of(state)
+    vc = np.cross(omega_world, r_c_world)
+    sx, sy = vx + vc[0], vy + vc[1]
+    s2 = sx * sx + sy * sy
+    p = -mu * N * s2 / math.sqrt(s2 + lam * lam)
+
+    a_eff = patch_radius(lean_of(q), geom)
+    if a_eff > 0.0:
+        wz = omega_world[2]
+        aw = a_eff * wz
+        p += -(2.0 / 3.0) * mu * N * a_eff * aw * wz / math.sqrt(
+            aw * aw + lam * lam)
+    return p
+
+
+def mechanical_energy(state, I_diag, mass, geom, g=G_MM_S2):
+    """KE_rot + KE_trans + m*g*h(lean): total mechanical energy under the
+    ground constraint (z_com slaved to h; no independent vertical KE)."""
+    omega = rb.omega_of(state)
+    vx, vy = rb.vel_of(state)
+    ke_rot = 0.5 * float(np.dot(omega * omega, np.asarray(I_diag, dtype=float)))
+    ke_tr = 0.5 * mass * (vx * vx + vy * vy)
+    pe = mass * g * com_height(lean_of(rb.q_of(state)), geom)
+    return ke_rot + ke_tr + pe
+
+
+def suggested_dt(mass, I_diag, geom, mu, lam, g=G_MM_S2, safety=0.25):
+    """Stable RK4 step for the regularized-stick channel, the binding
+    constraint (not accuracy): near sticking, slip decays at rate
+    lambda_stick = mu*N*(1/m + a_max^2/I_min)/lam; RK4 needs
+    lambda_stick*dt comfortably inside its stability interval."""
+    a_max = max(geom.r_flat,
+                geom.r_curv * math.sin(min(geom.lean_max, math.pi / 2)))
+    i_min = float(np.min(np.asarray(I_diag, dtype=float)))
+    rate = mu * mass * g * (1.0 / mass + a_max * a_max / i_min) / lam
+    return safety / rate if rate > 0.0 else 1e-3
