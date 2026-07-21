@@ -112,13 +112,17 @@ def run(request, out_dir):
     # Physics tuning overlay (settings panel / shared configs): a request may
     # carry {"tuning": {PARAM: value}} and/or {"tuning_file": path} — file
     # first, inline values win. Applied to the loaded params module only;
-    # params.py itself never changes. Unknown names fail loudly here.
+    # params.py itself never changes. These overlays are PERSISTED user data
+    # (the panel's autosaved _active.json, shared config files) that legitimately
+    # drift when a dial is retired — so drop_unknown=True skips unknown/retired
+    # names with a warning rather than bricking the game on launch. Bad *values*
+    # still fail loudly; direct callers of apply_tuning keep the strict default.
     tuning_mod = _load("tuning")
     overrides = {}
     if request.get("tuning_file"):
         overrides.update(tuning_mod.load_tuning_file(request["tuning_file"]))
     overrides.update(request.get("tuning") or {})
-    applied = tuning_mod.apply_tuning(params, overrides)
+    applied = tuning_mod.apply_tuning(params, overrides, drop_unknown=True)
 
     mode = request.get("mode")
     tops = request.get("tops", {})

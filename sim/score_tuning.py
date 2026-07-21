@@ -202,6 +202,23 @@ def crit5_loud_contract(props_a, props_b):
             silent.append(label)
         except ValueError:
             pass
+
+    # Persisted overlays (the panel's autosaved _active.json, shared configs)
+    # legitimately drift when a dial is retired — drop_unknown=True must DROP an
+    # unknown/retired name (not raise) while still applying valid keys, and bad
+    # VALUES must still raise even in lenient mode. Guards the game-launch path
+    # so a stale config can't brick it (see the K_TIP_BITE regression).
+    lenient = tuning.apply_tuning(tuning.load_params(),
+                                  {"NOT_A_PARAM": 1.0, "E_RESTITUTION": 0.9},
+                                  drop_unknown=True)
+    lenient_ok = lenient == {"E_RESTITUTION": 0.9}
+    try:
+        tuning.apply_tuning(tuning.load_params(),
+                            {"E_RESTITUTION": float("nan")}, drop_unknown=True)
+        lenient_ok = False   # a non-finite value must raise even when lenient
+    except ValueError:
+        pass
+
     over = {"E_RESTITUTION": 0.9, "K_GRV_DAMP": 0.05, "WALL_RESTITUTION": 0.8}
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -215,8 +232,9 @@ def crit5_loud_contract(props_a, props_b):
     finally:
         os.unlink(cfg_path)
     roundtrip = steps_identical(t_inline, t_file)
-    return {"pass": not silent and roundtrip, "silent_failures": silent,
-            "roundtrip_identical": roundtrip}
+    return {"pass": not silent and roundtrip and lenient_ok,
+            "silent_failures": silent, "roundtrip_identical": roundtrip,
+            "lenient_drop_ok": lenient_ok}
 
 
 # --------------------------------------------------------------------------

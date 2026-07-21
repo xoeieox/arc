@@ -237,15 +237,27 @@ def write_spec(path, params_mod=None):
     return path
 
 
-def validate_tuning(overrides, params_mod=None):
+def validate_tuning(overrides, params_mod=None, drop_unknown=False):
     """Loud validation: unknown names, non-numeric/non-finite values, and
-    geometry contradictions all raise ValueError. Returns {name: float}."""
+    geometry contradictions all raise ValueError. Returns {name: float}.
+
+    drop_unknown=True instead SKIPS unknown/retired dial names (with a warning
+    to stderr) rather than raising. This is for PERSISTED overlays — a saved
+    tuning config or the panel's autosaved _active.json — which legitimately
+    drift when a dial is retired (e.g. Phase B deleted the drive dials): a stale
+    config must not brick the game on launch. Bad *values* still raise either
+    way; only unrecognized *names* are tolerated. Direct/programmatic callers
+    keep the strict default so typos are still caught (score_tuning guards it)."""
     if not isinstance(overrides, dict):
         raise ValueError(f"tuning must be a dict of PARAM: value, got "
                          f"{type(overrides).__name__}")
     clean = {}
+    dropped = []
     for name, val in overrides.items():
         if name not in TUNABLE:
+            if drop_unknown:
+                dropped.append(name)
+                continue
             raise ValueError(f"unknown tuning parameter {name!r} — run "
                              f"'python sim/tuning.py --spec' for the catalog")
         try:
@@ -255,6 +267,11 @@ def validate_tuning(overrides, params_mod=None):
         if not math.isfinite(fval):
             raise ValueError(f"tuning {name} = {val!r} is not finite")
         clean[name] = fval
+
+    if dropped:
+        print(f"[tuning] ignored {len(dropped)} unknown/retired dial(s): "
+              f"{', '.join(sorted(dropped))} (config predates the current "
+              f"catalog — re-save it to clear this)", file=sys.stderr)
 
     params_mod = params_mod or load_params()
     r_bowl = clean.get("R_BOWL_MM", float(getattr(params_mod, "R_BOWL_MM")))
@@ -274,12 +291,14 @@ def validate_tuning(overrides, params_mod=None):
     return clean
 
 
-def apply_tuning(params_mod, overrides):
+def apply_tuning(params_mod, overrides, drop_unknown=False):
     """Validate and set overrides on a loaded params module. Returns the
-    applied dict (empty dict = untouched defaults)."""
+    applied dict (empty dict = untouched defaults). drop_unknown=True tolerates
+    unknown/retired dial names (see validate_tuning) — used by the pipeline for
+    persisted overlays that may predate a dial retirement."""
     if not overrides:
         return {}
-    clean = validate_tuning(overrides, params_mod)
+    clean = validate_tuning(overrides, params_mod, drop_unknown=drop_unknown)
     for name, val in clean.items():
         setattr(params_mod, name, val)
     return clean
