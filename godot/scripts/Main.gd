@@ -124,6 +124,15 @@ var _auto_cpu: bool = false
 var _auto_solo: bool = false
 var _auto_result_frames: int = 0
 
+# play-in: interactive preload (--play P1=<path> [P2=<path>]). Unlike autopilot
+# (which self-drives the whole match), this seeds the normal interactive setup
+# screen with the design(s) already loaded + analyzed, then hands control to the
+# human to aim and launch. Solo when only P1 is given; hot-seat 1v1 when P2 is
+# too. This is the Designer's "Play in Arc" hop — Arc's side is just the seed.
+var play: bool = false
+var _play_paths: Dictionary = {}
+var _play_mode: String = "solo"   # "solo" | "vs" (derived from whether P2 given)
+
 func _ready() -> void:
 	pipeline = PipelineClient.new()
 	add_child(pipeline)
@@ -169,6 +178,10 @@ func _ready() -> void:
 		busy_label.text = "autopilot: analyzing both designs…"
 		busy_panel.visible = true
 		pipeline.request({"mode": "setup", "tops": _auto_paths})
+	else:
+		_parse_play_args()
+		if play:
+			_start_play()
 
 func _parse_autopilot_args() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -194,6 +207,47 @@ func _parse_autopilot_args() -> void:
 	if autopilot and not _auto_solo and not _auto_cpu and not _auto_paths.has("P2"):
 		push_error("autopilot needs P2=<path or 'cpu'> (or MODE=solo)")
 		autopilot = false
+
+## --play P1=<combo folder> [P2=<combo folder>]: interactive preload. Mirrors the
+## autopilot arg shape but only seeds paths — no self-drive. P2 present => 1v1
+## hot-seat; P1 alone => solo. (CPU-opponent preload is intentionally omitted:
+## it needs a local builder catalog and would race _start_setup's cpu pick —
+## use --watch on the Designer side for a self-driving CPU battle instead.)
+func _parse_play_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	for a in args:
+		if a == "--play":
+			play = true
+		elif a.begins_with("P1=") or a.begins_with("P2="):
+			var kv := a.split("=", true, 1)
+			_play_paths[kv[0]] = kv[1]
+	if not play:
+		return
+	if not _play_paths.has("P1"):
+		push_error("--play needs P1=<path>")
+		play = false
+		return
+	_play_mode = "vs" if _play_paths.has("P2") else "solo"
+
+## Seed the interactive setup screen with the preloaded design(s), analyze them
+## once (the same setup pipeline a manual folder-pick fires), then leave the
+## human in normal setup. No race with any auto-fired call: _start_setup only
+## kicks off a pipeline request in vs_cpu mode, which play never enters.
+func _start_play() -> void:
+	solo_mode = (_play_mode == "solo")
+	vs_cpu = false
+	_start_setup()
+	var tops := {}
+	for p in _play_paths:
+		setup[p]["path"] = _play_paths[p]
+		setup[p]["loaded"] = false
+		setup[p]["pos_x"] = NAN
+		setup[p]["pos_y"] = NAN
+		tops[p] = _play_paths[p]
+	_pending_action = "play_setup"
+	busy_label.text = "analyzing your design…"
+	busy_panel.visible = true
+	pipeline.request({"mode": "setup", "tops": tops})
 
 func _autopilot_next(ok: bool, error: String) -> void:
 	if not ok:
@@ -1124,6 +1178,15 @@ func _on_pipeline_finished(ok: bool, error: String) -> void:
 		var player := action.trim_prefix("setup_")
 		setup[player]["loaded"] = true
 		_spawn_ghost(player)
+		_refresh_setup_ui()
+		_mark_preview_dirty()
+	elif action == "play_setup":
+		# --play preload: mark every seeded design loaded + stand its ghost, then
+		# leave the human in setup. P2's ghost stays hidden until P2's turn
+		# (hidden-setup gating lives in _update_ghosts, not here).
+		for p in _play_paths:
+			setup[p]["loaded"] = true
+			_spawn_ghost(p)
 		_refresh_setup_ui()
 		_mark_preview_dirty()
 	elif action.begins_with("build_"):
