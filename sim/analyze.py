@@ -21,7 +21,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-DENSITIES = {"steel": 7.85e-3, "plastic": 1.20e-3}  # g/mm^3
+DENSITIES = {"steel": 7.85e-3, "aluminum": 2.70e-3,
+             "plastic": 1.20e-3}  # g/mm^3
 
 NBINS = 360
 
@@ -43,8 +44,15 @@ R_ENV_HARMONICS_MAX = 24
 
 METAL_KEYWORDS = {
     "metal", "steel", "iron", "brass", "copper",
-    "aluminum", "aluminium", "alum",
 }
+# Aluminum is its own density class (2.70 g/cm³), NOT steel: an aluminum
+# underlayer weighs 2.9x less than the same part in steel — the corpus'
+# GlacierFrost measurement pass (2026-08-03) showed the aluminum choice alone
+# is worth 4.9g vs plastic, i.e. it is a real tuning decision, and mapping
+# alum tokens to steel (the pre-2026-08-04 behavior) overstated such parts'
+# mass by ~2.9x. Density-true aluminum is required by Arc Designer's per-part
+# material assignment (Phase-2 U3).
+ALUMINUM_KEYWORDS = {"aluminum", "aluminium", "alum"}
 
 BIT_TIP_MAP = {
     "mf": "flat", "metalflat": "flat", "flat": "flat", "xf": "flat",
@@ -84,6 +92,8 @@ def infer_material(filename):
     words = set(stem.replace("_", " ").replace("-", " ").split())
     if words & METAL_KEYWORDS:
         return "steel", DENSITIES["steel"]
+    if words & ALUMINUM_KEYWORDS:
+        return "aluminum", DENSITIES["aluminum"]
     return "plastic", DENSITIES["plastic"]
 
 

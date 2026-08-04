@@ -205,6 +205,7 @@ def export_glb(folder, out_path):
     import trimesh
     import hashlib
     import colorsys
+    import numpy as np
 
     parts = scan_folder(folder)
     loaded = []  # (mesh, fname, role) with material already applied
@@ -215,14 +216,34 @@ def export_glb(folder, out_path):
         if mat == "steel":
             base = [0.83, 0.85, 0.88, 1.0]
             metallic, rough = 0.95, 0.30
+        elif mat == "aluminum":
+            # visibly less mirror-like than steel, lighter and warmer
+            base = [0.87, 0.86, 0.82, 1.0]
+            metallic, rough = 0.85, 0.45
         else:
             hue = int(hashlib.sha256(fname.lower().encode()).hexdigest(), 16) % 360 / 360.0
             r, g, b = colorsys.hsv_to_rgb(hue, 0.55, 0.85)
             base = [r, g, b, 1.0]
             metallic, rough = 0.05, 0.55
-        mesh.visual = trimesh.visual.TextureVisuals(
-            material=trimesh.visual.material.PBRMaterial(
-                baseColorFactor=base, metallicFactor=metallic, roughnessFactor=rough))
+        stem = os.path.splitext(fname)[0].lower()
+        sticker = os.path.join(folder, f"{stem}_sticker.png")
+        if os.path.exists(sticker):
+            # artwork ride-along (Arc Designer chip sticker): planar-project
+            # the PNG onto the part from above. Render-only, physics untouched.
+            from PIL import Image
+            v = mesh.vertices
+            lo, hi = v[:, :2].min(axis=0), v[:, :2].max(axis=0)
+            span = np.maximum(hi - lo, 1e-6)
+            uv = (v[:, :2] - lo) / span
+            mesh.visual = trimesh.visual.TextureVisuals(
+                uv=uv, image=Image.open(sticker),
+                material=trimesh.visual.material.PBRMaterial(
+                    baseColorTexture=Image.open(sticker),
+                    metallicFactor=0.05, roughnessFactor=0.55))
+        else:
+            mesh.visual = trimesh.visual.TextureVisuals(
+                material=trimesh.visual.material.PBRMaterial(
+                    baseColorFactor=base, metallicFactor=metallic, roughnessFactor=rough))
         # right any part exported lying on its edge so its spin axis is +Z
         _align_spin_axis_to_z(mesh)
         # stacking role: bit (bottom driver) / ratchet (middle) / blade (rest)
