@@ -238,6 +238,90 @@ unknown-bit body in that regime; default now 8.0.
 
 ---
 
+## Changelog — 2026-08-05: traverse resistance + compliant rim (criteria 10, 11)
+
+Phase A of the spin-decay/recoil remediation
+(`docs/handoffs/2026-08-04-spin-decay-and-recoil-diagnosis.md`). Two new
+mechanisms, both **default-off** — `c_roll = 0.0` and `d_rim = 0.0` reproduce
+the previous model bit-for-bit, so criteria 1-9 and the battle.py parity check
+(criterion 8) are untouched and still pass unchanged. No game code was
+modified in this landing.
+
+**The measured problem.** Every force in the model dissipates through *slip*,
+so all of them go silent at rolling. A top riding the rim of its tip finds
+that rolling state and then coasts: measured on the Tier-0 PagodaCalm fixture,
+contact slip collapses 3118 → 2.8 mm/s and, with aero disabled, spin parks at
+6300 rpm draining −0.1 rpm/s **indefinitely**. The rigid flush-facet patch
+(`THETA_FLUSH = 0.03` rad ≈ 1.72°) is zero at every lean a real settled top
+holds (measured 20.9° for PagodaCalm, 5.3° for THE FIST), which removes both
+the drilling drain *and* the Contensou coupling at the same time. A
+bit-independent ω² aerodynamic term (`K_DRAG_RESID`, 8.5× the Unit-1 constant
+that was originally the entire decay budget) was carrying the whole budget in
+their place — which is why bit choice was inert and the decay curve had the
+wrong shape.
+
+Two hypotheses were tested and **falsified** — recorded so they are not
+re-derived: (a) the settled lean is *not* the local dish slope (tops sit at
+r ≈ 8-12 mm where the dish is 0.02-0.04°, so the 20.9° is genuine world lean);
+(b) it is *not* a tippe-top PE inversion (PagodaCalm does measure
+`r_eff = com_h − r_curv·cos α_f = −1.17 mm`, but at 20.9° it is in the **facet
+regime**, α_f = 30.5°, where the contact solve never consults `r_curv` —
+forcing `r_curv = r_flat` changes the trajectory not at all, and `h(θ)` is
+restoring there).
+
+**10. Traverse (rolling) resistance** (`traverse_torque`, opt-in `c_roll`).
+Real rolling is never free: the contact sweeps around the tip's contact circle
+of radius `a_c = contact_offset_body`, and each sweep loads and unloads the
+material irreversibly. Dissipated power `= c_roll·N·|ω₃|·a_c` gives a
+constant-magnitude resisting torque `τ = −c_roll·N·a_c·ω₃/√(ω₃² + Ω_reg²)`,
+hence `dω₃/dt = −c_roll·N·a_c/I₃` — a **linear** spin-down, which is the shape
+real decay has (an ω² law gives fast-drop-then-endless-tail instead). The
+`a_c` lever is what makes bit choice load-bearing. Gated on: (a1) the torque
+equals its closed form to 1e-12 across leans and spins; (a2) the resulting
+spin-down is constant-rate (first-half/second-half ratio 1.000) within 10% of
+the closed form — trajectory differencing alone *cannot* isolate this term,
+since adding it changes spin and therefore the slip/drilling terms too, which
+is why the exactness check and the linearity check are separate; (b)
+`c_roll = 0` is bit-identical; (c) flat/needle drain ratio > 5× (measured
+20.6×); (d) strictly dissipative for **both** spin polarities — a sign error
+here would be a free-energy source no other criterion could catch, since every
+other term dissipates through slip. Self-test **S5** severs the term and must
+fail (a).
+
+**11. Compliant rim patch** (`patch_radius(..., d_rim)`). A rigid facet
+unloads onto a zero-area rim point; a real one is compliant, so past flush the
+load is carried by an annular crescent of radial width `d_rim/sin θ` — thinning
+like `1/sin θ` but never vanishing. With `d_rim > 0` the flush angle is
+*derived* (`sin θ_f = d_rim/r_flat`) instead of the `THETA_FLUSH` magic
+constant, and the branches meet continuously because `d_rim/sin θ ≥ r_flat`
+exactly when `θ ≤ θ_f`. Gated on: (a) `d_rim = 0` reproduces the rigid form
+exactly; (b) continuity across the derived flush angle, compared against the
+**analytic slope** there (`−d_rim·cos/sin²` ≈ −47 mm/rad for the gate's
+numbers) rather than a fixed epsilon tolerance, which would otherwise measure
+the derivative rather than a discontinuity; (c) at a realistic 20° lean the
+rigid form gives exactly 0 while the compliant form keeps a finite patch that
+shrinks with further lean — the direct regression guard on the bug above.
+
+**Measured effect** (PagodaCalm fixture, `tipcontact.py` standalone, 8000 rpm):
+at `c_roll = 0.085` spin life is 75-109 s against an owner-confirmed real
+target of ~77 s, with a constant-torque linear backbone, and a needle/flat
+stamina spread of ~11-20×. `c_roll` is a dimensionless hysteresis loss
+fraction — a genuine Phase-C calibration target, not a feel dial.
+
+**Known gap, not addressed here.** The decay curve is steep-then-gentle, while
+real decay is gentle at high rpm (the owner's "burnout": too fast to get
+traction — this is the Contensou coupling), steeper through the middle, then a
+gentle finish. Reproducing the gentle start needs the patch to be large
+relative to slip, i.e. near-flush contact. In reality the top stays
+gyroscopically **upright** and the *stadium slope* is what produces rim
+contact; in the sim the top leans on flat ground instead. Closing that gap is
+the slope-relative contact frame (lean measured against the local dish normal
+rather than world vertical) — already listed below as a known battle.py
+approximation, and out of scope for a `tipcontact.py`-only landing since this
+module has no dish geometry at all.
+
+---
+
 ## Explicitly not covered here
 
 - **The battle.py swap — LANDED 2026-07-19 (Phase B, same day).** The

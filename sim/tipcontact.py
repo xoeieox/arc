@@ -70,6 +70,17 @@ Forces/torques (all derived — zero tuned gains):
     reduces BOTH forms to the plain regularized point-Coulomb law — the
     whole sphere ladder is coupling-invariant by construction.
 
+  * TRAVERSE (rolling) RESISTANCE (opt-in, c_roll > 0; added 2026-08-05):
+    every term above dissipates through SLIP, so all of them go silent at
+    rolling — and a top riding its tip's rim finds that rolling state and
+    then coasts forever. Real rolling is never free: the contact sweeps
+    around the tip's contact circle and each sweep loads/unloads the
+    material irreversibly.
+        tau_roll = -c_roll * N * a_c * w3/sqrt(w3^2 + OMEGA_ROLL_REG^2)
+    with a_c = contact_offset_body. Constant-magnitude, so spin-down is
+    LINEAR rather than an w^2 fast-drop-then-tail, and the a_c lever makes
+    bit choice load-bearing. See traverse_torque for the full derivation.
+
 Known, documented approximations: the patch coupling reuses the RIM
 contact point's slip as its translation measure (one contact point, not a
 patch-integral solve); drilling and rim-sliding remain superposed rather
@@ -105,6 +116,11 @@ KAPPA_TAU = 2.15
 # back to on-axis contact. Only the facet-rim regime needs the guard — the
 # cap-regime solve is well-defined at every orientation.
 PHI_TILT_GUARD = 1e-7
+
+# Traverse (rolling) resistance regularization: below this body-axis spin the
+# resisting torque tapers linearly to zero instead of switching sign, so a
+# near-stopped top does not chatter. rad/s.
+OMEGA_ROLL_REG = 1.0
 
 TipGeom = namedtuple("TipGeom", ["r_curv", "r_flat", "com_h", "lean_max"])
 TipGeom.__doc__ = """Tip contact geometry (mm / rad), all caller-supplied:
@@ -197,7 +213,7 @@ THETA_FLUSH = 0.03  # rad — lean angle over which a rigid facet unloads onto
                     # self-drive entirely — see the acceptance doc changelog.
 
 
-def patch_radius(lean, geom, a_patch_max=float("inf")):
+def patch_radius(lean, geom, a_patch_max=float("inf"), d_rim=0.0):
     """Effective spinning-patch radius: the flush facet (radius r_flat,
     optionally capped at the elastic load-bearing patch a_patch_max),
     unloading linearly onto the rim over THETA_FLUSH as the tip leans.
@@ -210,10 +226,86 @@ def patch_radius(lean, geom, a_patch_max=float("inf")):
     flattening of a plastic tip under ~0.5 N is sub-millimetre. The default
     (inf = pure geometry) keeps every Phase A closed form intact; battle.py
     passes its tunable A_PATCH_MAX_MM (a genuine Phase-C calibration
-    surface — real spin-decay measurements pin it)."""
+    surface — real spin-decay measurements pin it).
+
+    d_rim (mm, elastic indentation depth) opts in to a COMPLIANT rim. The
+    default (0.0) is the rigid facet above: past THETA_FLUSH the patch is
+    exactly zero. That rigid limit has two measured consequences, both
+    wrong (2026-08-05 diagnosis):
+
+      1. It removes the Contensou spin/slide coupling at the rim, since
+         that coupling is carried entirely by a_eff. The real "burnout" a
+         top shows at high rpm — spinning too fast to get traction — then
+         cannot happen, and launch-transient drain is steep instead of
+         gentle.
+      2. Combined with slip going to zero at rolling, it leaves the model
+         with NO dissipation at all on the rim.
+
+    A real facet is compliant: the contact survives while the rim is within
+    the indentation depth of the floor, so past flush the load is carried
+    by an annular CRESCENT of radial width d_rim/sin(lean) — thinning like
+    1/sin(lean) but never vanishing. With d_rim > 0 the flush angle is
+    DERIVED (sin(theta_flush) = d_rim/r_flat) rather than the THETA_FLUSH
+    magic constant, and the two branches meet continuously because
+    d_rim/sin(lean) >= r_flat exactly when lean <= theta_flush."""
+    if d_rim > 0.0:
+        a0 = min(geom.r_flat, a_patch_max)
+        s = math.sin(min(lean, math.pi / 2.0))
+        return a0 if s <= 1e-12 else min(a0, d_rim / s)
     if lean >= THETA_FLUSH:
         return 0.0
     return min(geom.r_flat, a_patch_max) * (1.0 - lean / THETA_FLUSH)
+
+
+def contact_offset_body(q, geom):
+    """Horizontal distance from the spin axis to the contact point, in the
+    BODY frame: r_flat in the facet regime, r_curv*sin(lean) in the cap
+    regime. This is the radius of the circle the contact point traces over
+    the tip's own surface as the body spins — the lever `traverse_torque`
+    charges hysteresis against."""
+    r_c = contact_point_body(q, geom)
+    return math.hypot(r_c[0], r_c[1])
+
+
+def traverse_torque(q, omega_body, geom, N, c_roll):
+    """Traverse (rolling) resistance about the body spin axis [g*mm^2/s^2].
+
+    The regularized Coulomb law above dissipates through SLIP, so it goes
+    silent exactly at rolling — and a top riding the rim of its tip finds
+    that rolling state and then coasts forever (measured: contact slip
+    collapsing 3118 -> 2.8 mm/s, spin draining -0.1 rpm/s indefinitely with
+    aero disabled). Real rolling is never free: the contact sweeps around
+    the tip's contact circle of radius a_c = contact_offset_body, and each
+    sweep loads and unloads the material, which is not reversible. That
+    hysteresis is the dominant spin drain for a wide flat tip riding its
+    rim, and it is the mechanism a bit-independent aerodynamic term was
+    standing in for.
+
+    Dissipated power = c_roll * N * (traverse speed) = c_roll*N*|w3|*a_c, so
+
+        tau = -c_roll * N * a_c * sign(w3)
+
+    is a CONSTANT-magnitude resisting torque, independent of |w|. Hence
+    dw/dt = -c_roll*N*a_c/I3: a LINEAR spin-down, the shape real decay
+    actually has (an w^2 aero law gives fast-drop-then-endless-tail
+    instead). The lever a_c is what makes bit choice load-bearing: a needle
+    contacts on its axis (a_c ~ 0, no traverse, spins near-forever) while a
+    wide flat tip rides a millimetres-wide rim.
+
+    c_roll is dimensionless (a hysteresis loss fraction) and DEFAULTS TO 0
+    everywhere, exactly like a_patch_max defaults to pure geometry: every
+    closed form the acceptance doc gates — the sphere ladder especially,
+    where a_c = R*sin(theta) is nonzero at every lean — assumes ideal
+    dissipationless rolling and must stay exact. Callers opt in."""
+    if c_roll <= 0.0 or N <= 0.0:
+        return 0.0
+    w3 = omega_body[2]
+    a_c = contact_offset_body(q, geom)
+    if a_c <= 0.0:
+        return 0.0
+    # linear taper through zero instead of a sign() discontinuity
+    ramp = w3 / math.sqrt(w3 * w3 + OMEGA_ROLL_REG * OMEGA_ROLL_REG)
+    return -c_roll * N * a_c * ramp
 
 
 def contact_slip_world(state, geom):
@@ -231,11 +323,13 @@ def contact_slip_world(state, geom):
 
 
 def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
-                     a_patch_max=float("inf")):
+                     a_patch_max=float("inf"), c_roll=0.0,
+                     d_rim=0.0):
     """Total contact torque (BODY frame, about the COM) and horizontal force
     (world frame, [Fx, Fy]) — the rigidbody.py torque_force_fn payload.
     Terms: normal pivot torque, sliding Coulomb friction (force AND torque),
-    drilling friction. All derived from (geom, mu, lam, g); no tuned gains."""
+    drilling friction, and (opt-in, c_roll>0) traverse resistance. All
+    derived from (geom, mu, lam, g, c_roll); no tuned gains."""
     q = rb.q_of(state)
     R = rb.quat_to_rotmatrix(q)
     omega_world = R @ rb.omega_of(state)
@@ -251,7 +345,7 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
     vc = np.cross(omega_world, r_c_world)
     sx, sy = vx + vc[0], vy + vc[1]
     slip2 = sx * sx + sy * sy
-    a_eff = patch_radius(lean_of(q), geom, a_patch_max)
+    a_eff = patch_radius(lean_of(q), geom, a_patch_max, d_rim)
     aw = a_eff * omega_world[2]
     denom = math.sqrt(slip2 + aw * aw + lam * lam)
     coeff = -mu * N / denom
@@ -267,21 +361,28 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
             KAPPA_TAU * KAPPA_TAU * slip2 + aw * aw + lam * lam)
 
     tau_body = R.T @ tau_world
+    # traverse resistance acts about the BODY spin axis (the contact traces a
+    # circle over the tip's own surface), so it is added after the rotation
+    tau_body[2] += traverse_torque(q, rb.omega_of(state), geom, N, c_roll)
     return tau_body, np.array([fx, fy])
 
 
-def make_torque_force_fn(geom, mu, lam, g=G_MM_S2):
+def make_torque_force_fn(geom, mu, lam, g=G_MM_S2, a_patch_max=float("inf"),
+                         c_roll=0.0, d_rim=0.0):
     """Closure with rigidbody.py's exact torque_force_fn signature, for
     rigidbody.rk4_step / integrate_step."""
     def torque_force_fn(state, I_diag, mass):
-        return tip_torque_force(state, I_diag, mass, geom, mu, lam, g)
+        return tip_torque_force(state, I_diag, mass, geom, mu, lam, g,
+                                a_patch_max, c_roll, d_rim)
     return torque_force_fn
 
 
 def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
-                      a_patch_max=float("inf")):
+                      a_patch_max=float("inf"), c_roll=0.0,
+                     d_rim=0.0):
     """Instantaneous power dissipated by friction (<= 0 always): sliding
-    F . v_slip plus drilling tau_z * omega_z. Exported so the gate's energy
+    F . v_slip plus drilling tau_z * omega_z plus traverse resistance
+    tau_roll * omega_3. Exported so the gate's energy
     ledger closes against the model's own accounting (the normal pivot torque
     is workless against the constraint: its rotational work is exactly
     -m*g*dh/dt, i.e. the PE exchange, in both contact regimes)."""
@@ -295,13 +396,15 @@ def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
     vc = np.cross(omega_world, r_c_world)
     sx, sy = vx + vc[0], vy + vc[1]
     s2 = sx * sx + sy * sy
-    a_eff = patch_radius(lean_of(q), geom, a_patch_max)
+    a_eff = patch_radius(lean_of(q), geom, a_patch_max, d_rim)
     wz = omega_world[2]
     aw = a_eff * wz
     p = -mu * N * s2 / math.sqrt(s2 + aw * aw + lam * lam)
     if a_eff > 0.0:
         p += -(2.0 / 3.0) * mu * N * a_eff * aw * wz / math.sqrt(
             KAPPA_TAU * KAPPA_TAU * s2 + aw * aw + lam * lam)
+    omega_body = rb.omega_of(state)
+    p += traverse_torque(q, omega_body, geom, N, c_roll) * omega_body[2]
     return p
 
 

@@ -1,17 +1,18 @@
 """score_tipcontact.py — gate for the unified tip-contact model.
 
-Implements docs/tipcontact-acceptance-criteria.md: 7 criteria anchored to
-closed-form sphere/rolling/precession physics, plus 4 anti-gaming self-tests
+Implements docs/tipcontact-acceptance-criteria.md: 11 criteria anchored to
+closed-form sphere/rolling/precession physics, plus 5 anti-gaming self-tests
 (S1 fabricated energy, S2 mu=0 never rolls, S3 severed COM coupling — i.e.
-exactly today's battle.py torque-only behavior, S4 severed drilling) that run
-FIRST and exit 2 if a broken mechanism would still pass. All runs integrate
+exactly today's battle.py torque-only behavior, S4 severed drilling,
+S5 severed traverse resistance) that run FIRST and exit 2 if a broken
+mechanism would still pass. All runs integrate
 sim/tipcontact.py's force law through sim/rigidbody.py's full-state rk4_step —
 the same composition battle.py's Phase-B swap will use.
 
 Usage:
     python sim/score_tipcontact.py
 
-Exits 0 iff all 7 criteria pass; 1 on criteria failure; 2 on scorer
+Exits 0 iff all 11 criteria pass; 1 on criteria failure; 2 on scorer
 corruption (a self-test's deliberately-broken mechanism went undetected).
 No game code, no params.py, no stadium — flat plane, synthetic geometry only.
 """
@@ -529,6 +530,168 @@ def convergence_note(r2):
 # --------------------------------------------------------------------------
 # Self-tests (run FIRST; exit 2 = scorer corruption)
 # --------------------------------------------------------------------------
+def crit10_traverse(sever=False):
+    """Traverse (rolling) resistance — the drain that survives at rolling.
+
+    (a) Closed form: a top held on its rim loses body-axis spin at exactly
+        dw3/dt = -c_roll*N*a_c/I3, a CONSTANT rate (linear spin-down, the
+        shape real decay has) — measured within 2%.
+    (b) Default-off: c_roll=0 must reproduce the un-instrumented torque
+        bit-for-bit, so every other criterion and the battle.py parity
+        check stay valid.
+    (c) The a_c lever makes bit choice load-bearing: an on-axis contact
+        (needle, a_c ~ r_flat) drains far slower than a wide rim at the
+        same c_roll, mu and load.
+    (d) Strictly dissipative for BOTH spin polarities: torque opposes w3
+        and dissipation_power stays <= 0. A sign error here would be a
+        free-energy source that no closed form above would catch, since
+        every other term dissipates through slip.
+    """
+    C_ROLL = 0.085
+    geom = tc.make_tip(8.563, 4.343, 6.214)       # Tier-0-scale wide flat tip
+    N = TOP_M * G
+    dt, t_end = 1e-3, 4.0
+
+    def sim(c_roll, g, spin=SPIN, lean=0.35):
+        st = _top_state(g, lean, spin)
+        fn = tc.make_torque_force_fn(g, TOP_MU, LAM, c_roll=c_roll)
+        if sever:
+            fn = _sever_traverse(fn, g, c_roll)
+        out = [st.copy()]
+        for _ in range(int(round(t_end / dt))):
+            st = rb.rk4_step(st, dt, TOP_I, TOP_M, fn)
+            out.append(st.copy())
+        return out
+
+    # (a) The claim has two halves, checked separately because trajectory
+    # differencing alone CANNOT isolate this term: adding traverse changes
+    # spin, which changes slip, which changes the sliding/drilling terms —
+    # the difference of two runs is not the traverse contribution.
+    #   a1: the torque itself equals the closed form exactly.
+    #   a2: the resulting spin-down is a CONSTANT rate (linear, which is the
+    #       physically load-bearing claim) of the right magnitude.
+    base = sim(0.0, geom)
+    with_roll = sim(C_ROLL, geom)
+    a_c = tc.contact_offset_body(rb.q_of(base[0]), geom)
+    pred = -C_ROLL * N * a_c / TOP_I[2]
+
+    a1_err = 0.0
+    for lean in (0.05, 0.2, 0.35, 0.5):
+        for spin in (SPIN, 0.5 * SPIN):
+            s = _top_state(geom, lean, spin)
+            w3 = rb.omega_of(s)[2]
+            ac = tc.contact_offset_body(rb.q_of(s), geom)
+            want = -C_ROLL * N * ac * w3 / math.sqrt(
+                w3 * w3 + tc.OMEGA_ROLL_REG ** 2)
+            got = tc.traverse_torque(rb.q_of(s), rb.omega_of(s), geom, N,
+                                     C_ROLL)
+            a1_err = max(a1_err, abs(got - want) / abs(want))
+    a1_pass = a1_err < 1e-12
+
+    # a2: constant-rate (linear) spin-down, magnitude vs closed form. The
+    # 10% band absorbs the slip/drilling coupling the differencing cannot
+    # remove; the linearity check is the tight one (an w^2 law would show a
+    # first-half/second-half ratio far from 1).
+    def seg(run, i0, i1):
+        return (run[i1][6] - run[i0][6]) / ((i1 - i0) * dt)
+    n = len(base) - 1
+    d1 = seg(with_roll, 0, n // 2) - seg(base, 0, n // 2)
+    d2 = seg(with_roll, n // 2, n) - seg(base, n // 2, n)
+    obs = (d1 + d2) / 2.0
+    lin = abs(d1 / d2) if d2 else float("inf")
+    a_err = abs(obs - pred) / abs(pred)
+    a2_pass = a_err < 0.10 and 0.9 < lin < 1.1
+    a_pass = a1_pass and a2_pass
+
+    # (b) default-off invariance: identical torque with c_roll omitted
+    st = _top_state(geom, 0.35, SPIN)
+    t0, f0 = tc.tip_torque_force(st, TOP_I, TOP_M, geom, TOP_MU, LAM)
+    t1, f1 = tc.tip_torque_force(st, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                                 c_roll=0.0)
+    b_pass = bool(np.array_equal(t0, t1) and np.array_equal(f0, f1))
+
+    # (c) bit dependence through the a_c lever
+    needle = tc.make_tip(0.5, 0.2, 6.214)
+    n_run, n_base = sim(C_ROLL, needle), sim(0.0, needle)
+    n_rate = ((n_run[-1][6] - n_run[0][6])
+              - (n_base[-1][6] - n_base[0][6])) / t_end
+    ratio = abs(obs) / abs(n_rate) if n_rate else float("inf")
+    c_pass = ratio > 5.0
+
+    # (d) dissipative for both polarities
+    d_pass, worst_p = True, 0.0
+    for spin in (SPIN, -SPIN):
+        for lean in (0.05, 0.35):
+            s = _top_state(geom, lean, spin)
+            tau = tc.traverse_torque(rb.q_of(s), rb.omega_of(s), geom, N,
+                                     C_ROLL)
+            p = tc.dissipation_power(s, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                                     c_roll=C_ROLL)
+            worst_p = max(worst_p, p)
+            if tau * rb.omega_of(s)[2] > 0.0 or p > 1e-9:
+                d_pass = False
+
+    return {"pass": a_pass and b_pass and c_pass and d_pass, "a_err": a_err,
+            "obs": obs, "pred": pred, "b_pass": b_pass, "ratio": ratio,
+            "d_pass": d_pass, "worst_p": worst_p, "a_pass": a_pass,
+            "a1_err": a1_err, "lin": lin}
+
+
+def crit11_compliant_rim():
+    """Compliant rim patch (d_rim) — the patch must not vanish when the tip
+    leans onto its rim.
+
+    (a) d_rim=0 reproduces the rigid flush-facet form exactly (default-off).
+    (b) With d_rim>0 the patch is continuous across the DERIVED flush angle
+        sin(th_f)=d_rim/r_flat — no jump, unlike the rigid form's step to 0.
+    (c) At a realistic settled lean (20 deg) the rigid form gives a_eff=0
+        while the compliant form keeps a finite patch that thins like
+        1/sin(lean) — this is the regression guard on the 2026-08-05 bug,
+        where a zero patch left the model with no dissipation at all on the
+        rim and no Contensou coupling to produce high-rpm burnout.
+    """
+    geom = tc.make_tip(8.563, 4.343, 6.214)
+    a_pass = all(
+        tc.patch_radius(l, geom, d_rim=0.0) == tc.patch_radius(l, geom)
+        for l in (0.0, 0.01, 0.029, 0.03, 0.2, 0.5))
+
+    # Continuity across the DERIVED flush angle. The compliant branch has a
+    # steep but finite slope there (da/dtheta = -d_rim*cos/sin^2, ~-47 mm/rad
+    # for these numbers), so a fixed epsilon-jump tolerance would measure the
+    # derivative, not a discontinuity — compare against the analytic slope.
+    D = 0.4
+    th_f = math.asin(D / geom.r_flat)
+    eps = 1e-6
+    lo = tc.patch_radius(th_f - eps, geom, d_rim=D)
+    hi = tc.patch_radius(th_f + eps, geom, d_rim=D)
+    b_jump = abs(hi - lo)
+    slope = D * math.cos(th_f) / (math.sin(th_f) ** 2)
+    b_pass = b_jump < 3.0 * slope * eps and abs(lo - geom.r_flat) < 1e-6
+
+    lean20 = math.radians(20.0)
+    rigid = tc.patch_radius(lean20, geom)
+    comp = tc.patch_radius(lean20, geom, d_rim=D)
+    exact = D / math.sin(lean20)
+    c_pass = (rigid == 0.0 and comp > 0.0
+              and abs(comp - exact) < 1e-9
+              and tc.patch_radius(math.radians(40.0), geom, d_rim=D) < comp)
+
+    return {"pass": a_pass and b_pass and c_pass, "a_pass": a_pass,
+            "jump": b_jump, "rigid20": rigid, "comp20": comp}
+
+
+def _sever_traverse(fn, geom, c_roll):
+    """Subtract an independently-recomputed traverse torque — proves crit10a
+    detects a missing mechanism without adding test hooks to the model."""
+    def wrapped(state, I_diag, mass):
+        tau, F = fn(state, I_diag, mass)
+        tau = tau.copy()
+        tau[2] -= tc.traverse_torque(rb.q_of(state), rb.omega_of(state), geom,
+                                     mass * G, c_roll)
+        return tau, F
+    return wrapped
+
+
 def _sever_force(fn):
     def wrapped(state, I_diag, mass):
         tau, F = fn(state, I_diag, mass)
@@ -581,6 +744,12 @@ def self_tests():
               file=sys.stderr)
         sys.exit(2)
 
+    # S5: severed traverse resistance must fail crit10's closed-form rate
+    if crit10_traverse(sever=True)["a_pass"]:
+        print("SCORER ERROR: traverse-severed model passed the rolling-"
+              "resistance rate check", file=sys.stderr)
+        sys.exit(2)
+
 
 # --------------------------------------------------------------------------
 # Main scorer
@@ -597,9 +766,11 @@ def score():
     r7 = crit7_energy(r2, r5, r6)
     r8 = crit8_battle_parity()
     r9 = crit9_coupling()
+    r10 = crit10_traverse()
+    r11 = crit11_compliant_rim()
     dv = convergence_note(r2)
 
-    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9]
+    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 74
@@ -631,12 +802,20 @@ def score():
     print(f"{t(r9)} 9. Contensou coupling vs patch integral  "
           f"slope={r9['slope_err']:.3f} big={r9['big_err']:.3f} "
           f"up={r9['up_err']:.1e} mid={r9['worst_mid']:.2f} (mid tol 0.20)")
+    print(f"{t(r10)} 10. Traverse (rolling) resistance  "
+          f"tau_err={r10['a1_err']:.1e} rate={r10['obs']:.2f} vs "
+          f"{r10['pred']:.2f} rad/s^2 lin={r10['lin']:.3f}  "
+          f"off_exact={r10['b_pass']} flat/needle={r10['ratio']:.1f}x  "
+          f"dissipative={r10['d_pass']}")
+    print(f"{t(r11)} 11. Compliant rim patch  off_exact={r11['a_pass']} "
+          f"jump={r11['jump']:.1e}  a_eff@20deg rigid={r11['rigid20']:.3f} "
+          f"-> compliant={r11['comp20']:.3f} mm")
     print(f"  note: crit2a dt/2 convergence shift = {dv:.3f} mm/s "
           f"(tol/4 = {0.01 * r2['a']['pred'] / 4:.3f})")
     print("━" * w)
-    verdict = "PASS" if n_pass == 9 else f"{n_pass}/9 PASS"
+    verdict = "PASS" if n_pass == 11 else f"{n_pass}/11 PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 9
+    return n_pass == 11
 
 
 def main():
