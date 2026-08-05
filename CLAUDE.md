@@ -663,6 +663,52 @@ first (`numpy`, `trimesh`, `matplotlib`).
    calibration — now fitting ~3 physical numbers: MU_TIP_SCALE,
    A_PATCH_MAX_MM, K_DRAG_RESID) is future work, stacked on this model.
 
+   Spin-decay/recoil remediation, Phase A step 1 LANDED 2026-08-05 (11/11
+   PASS, `sim/score_tipcontact.py`), following the measured diagnosis in
+   `docs/handoffs/2026-08-04-spin-decay-and-recoil-diagnosis.md`. **A fresh
+   session continuing this work should read
+   `docs/handoffs/2026-08-05-phase-a-landed-and-next-steps.md` FIRST** — it
+   carries the owner's standing mandate to drive straight through the
+   remaining steps without pausing for sign-off, corrects two of the
+   predecessor doc's conclusions, and records two falsified hypotheses so
+   they are not re-derived. Core finding: every force in the tip model
+   dissipates through SLIP, so all of them go silent at rolling — a top
+   riding its tip's rim finds that state and coasts (measured: contact slip
+   collapsing 3118 -> 2.8 mm/s; with aero disabled spin parks at 6300 rpm
+   draining -0.1 rpm/s indefinitely). `K_DRAG_RESID` at 8.5x the Unit-1
+   constant was not compensating for a weakened drain, it was substituting
+   for one that goes to exactly zero, which is why bit choice was inert and
+   the decay curve had the wrong shape. The rigid flush-facet patch
+   (`THETA_FLUSH` = 1.72 deg) is zero at every lean a real settled top holds
+   (measured 20.9 deg PagodaCalm, 5.3 deg THE FIST), disabling the drilling
+   drain AND the Contensou coupling together. `tipcontact.py` gained
+   `traverse_torque` (rolling/hysteresis resistance: the contact sweeps
+   around the tip's contact circle, constant-magnitude torque -> LINEAR
+   spin-down, contact-offset lever makes bit choice load-bearing) and a
+   compliant-rim `d_rim` branch of `patch_radius` (annular crescent past
+   flush instead of a zero-area rim point; flush angle becomes derived
+   rather than a magic constant). Both are STRICTLY default-off —
+   `c_roll=0.0`/`d_rim=0.0` reproduce the previous model bit-for-bit, so
+   criteria 1-9 including the battle.py scalar-port parity check pass
+   unchanged and NO game code was touched. Measured at `c_roll=0.085`: spin
+   life 75-109s against an owner-confirmed real target of ~77s, constant-rate
+   backbone (half/half rate ratio 1.000), needle/flat spread 11-20x.
+   Critically, the owner's playtest testimony (mem.db
+   `research/arc-flat-bit-real-behaviour`) establishes that **rim contact is
+   CORRECT** — a real flat bit does NOT sit flush and sleep; it rides its rim
+   (the concave stadium slope plus a gyroscopically upright top puts the
+   contact on the circle's EDGE, which drives it around the stadium like a
+   wheel) and jitters like a spinning coin even on flat ground. Do not "fix"
+   this by making tops sleep flush — that was a wrong turn during this
+   session that produced the right number by the wrong mechanism. Known gap,
+   deliberately not closed in a tipcontact-only landing: the decay curve is
+   steep-then-gentle where real decay is gentle-then-steeper-then-gentle (the
+   gentle start is high-rpm "burnout" = Contensou), which needs near-flush
+   contact and therefore the slope-relative contact frame — lean is still
+   measured against WORLD vertical rather than the local dish normal, the
+   long-documented flat-Earth contact approximation, and that is battle.py
+   work (next step).
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
