@@ -449,7 +449,24 @@ def _contact_point_body(q, b, params):
     return (rc * down_x, rc * down_y, cz - rc * axis_world_z)
 
 
-def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
+def _tip_consts(params):
+    """Resolve _contact_torque_force's run-constant params ONCE.
+
+    _contact_torque_force runs up to 4x per RK4 substep (~1.2M calls in a
+    20 s two-body battle) and every _param call is a getattr on a value that
+    cannot change within a run. simulate_battle resolves this tuple once and
+    threads it into the hot path; external callers (score gates, via
+    _rotational_torque) omit it and pay the lookups exactly as before.
+    Pure perf — the resolved values are identical either way.
+    """
+    return (_param(params, "G_MM_S2", 9806.65),
+            _param(params, "LAMBDA_REG_MM_S", 5.0),
+            _param(params, "A_PATCH_MAX_MM", 1.0),
+            _param(params, "K_DRAG_RESID", params.K_DRAG))
+
+
+def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
+                          consts=None):
     """Gravity-pivot + Coulomb contact-friction + drilling + aerodynamic
     drag torque (body frame), AND the same Coulomb friction force (world
     frame, horizontal) — the unified tip-contact model (Phase B, 2026-07-19,
@@ -498,8 +515,8 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
     q/omega_body are scalar (w,x,y,z)/(x,y,z) tuples and the return is a
     scalar tuple, not numpy — see _contact_point_body's docstring for why
     (this function is what's actually called up to 4x per RK4 substep)."""
-    G = _param(params, "G_MM_S2", 9806.65)
-    LAMBDA = _param(params, "LAMBDA_REG_MM_S", 5.0)
+    G, LAMBDA, A_PATCH_MAX, K_DRAG = (
+        consts if consts is not None else _tip_consts(params))
 
     r_contact_body = _contact_point_body(q, b, params)
 
@@ -521,18 +538,26 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
     r10, r11, r12 = 2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)
     r20, r21, r22 = 2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)
 
-    def rot_fwd(v):
-        return (r00 * v[0] + r01 * v[1] + r02 * v[2],
-                r10 * v[0] + r11 * v[1] + r12 * v[2],
-                r20 * v[0] + r21 * v[1] + r22 * v[2])
-
-    def rot_inv(v):
-        return (r00 * v[0] + r10 * v[1] + r20 * v[2],
-                r01 * v[0] + r11 * v[1] + r21 * v[2],
-                r02 * v[0] + r12 * v[1] + r22 * v[2])
-
+    # rot_fwd(v) = R @ v (body->world), rot_inv(v) = R.T @ v (world->body).
+    # Both were local closures until 2026-08-04; they are now inlined at
+    # each of the four use sites below. This function runs up to 4x per RK4
+    # substep (~1.2M calls in a 20 s two-body battle), so two closure
+    # allocations plus 4 Python-level calls per invocation cost real time.
+    # The arithmetic is unchanged, expression for expression, so output
+    # stays bit-identical (verified by trajectory hash across 6 scenarios).
+    # Measured with the _tip_consts hoist together: ~1.07x overall. cProfile
+    # suggested ~19% for the pair; its per-call overhead inflates the
+    # apparent cost of many-small-calls functions, so treat that as a
+    # ceiling, not an estimate.
     fg_c = -b.mass * G
-    Fg_body = rot_inv((0.0, 0.0, fg_c))
+    # NOTE: written out in full rather than algebraically reduced to
+    # (r20*fg_c, r21*fg_c, r22*fg_c). At q = identity — every launch frame —
+    # r20 is +0.0, so the reduced form yields -0.0 where this summed form
+    # yields +0.0. Keep the zero terms: this is a pure perf refactor and the
+    # sign of zero is observable in the serialized trajectory.
+    Fg_body = (r00 * 0.0 + r10 * 0.0 + r20 * fg_c,
+               r01 * 0.0 + r11 * 0.0 + r21 * fg_c,
+               r02 * 0.0 + r12 * 0.0 + r22 * fg_c)
     # Torque about COM: gravity itself contributes ZERO (it acts AT the
     # COM). What actually produces precession is the ground's NORMAL
     # REACTION force at the offset contact point, which — for a top not
@@ -563,8 +588,14 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
     tau_gravity = (0.0, 0.0, 0.0) if b.airborne else rb.cross3_s(Fg_body, r_contact_body)
 
     N = b.mass * G * grip
-    omega_world = rot_fwd(omega_body)
-    r_contact_world = rot_fwd(r_contact_body)
+    ob0, ob1, ob2 = omega_body[0], omega_body[1], omega_body[2]
+    omega_world = (r00 * ob0 + r01 * ob1 + r02 * ob2,
+                   r10 * ob0 + r11 * ob1 + r12 * ob2,
+                   r20 * ob0 + r21 * ob1 + r22 * ob2)
+    rc0, rc1, rc2 = r_contact_body[0], r_contact_body[1], r_contact_body[2]
+    r_contact_world = (r00 * rc0 + r01 * rc1 + r02 * rc2,
+                       r10 * rc0 + r11 * rc1 + r12 * rc2,
+                       r20 * rc0 + r21 * rc1 + r22 * rc2)
     vc = rb.cross3_s(omega_world, r_contact_world)
     # full slip = COM velocity + omega x r_c, horizontally projected (the
     # ground constraint cancels the vertical component), Contensou-coupled
@@ -589,7 +620,7 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
         a_eff = 0.0
         aw = 0.0
     else:
-        a_eff = (min(b.tip_r_flat, _param(params, "A_PATCH_MAX_MM", 1.0))
+        a_eff = (min(b.tip_r_flat, A_PATCH_MAX)
                  * (1.0 - lean_here / 0.03))
         aw = a_eff * omega_world[2]
     denom = math.sqrt(slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
@@ -607,9 +638,10 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy):
         tau_cz += -(2.0 / 3.0) * b.mu_tip * N * a_eff * aw / math.sqrt(
             KT * KT * slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
 
-    tau_contact = rot_inv((tau_cx, tau_cy, tau_cz))
+    tau_contact = (r00 * tau_cx + r10 * tau_cy + r20 * tau_cz,
+                   r01 * tau_cx + r11 * tau_cy + r21 * tau_cz,
+                   r02 * tau_cx + r12 * tau_cy + r22 * tau_cz)
 
-    K_DRAG = _param(params, "K_DRAG_RESID", params.K_DRAG)
     omega_mag = rb.norm3_s(omega_body)
     coeff = -K_DRAG * b.k_drag_scale * b.I_spin * omega_mag
     tau_aero = tuple(coeff * w for w in omega_body)
@@ -952,6 +984,10 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
 
     ROT_CAP_RAD_SINGLE = math.radians(_param(params, "SPIN_ROT_MAX_DEG_SINGLE", 10.0))
     N_SUB_SPIN_MAX = int(_param(params, "N_SUB_SPIN_MAX", 2000))
+    # Run-constant params for the per-substep torque hot path, resolved once
+    # (see _tip_consts) instead of via getattr on every one of the ~1.2M
+    # _contact_torque_force calls a 20 s two-body battle makes.
+    tip_consts = _tip_consts(params)
 
     def frame_n_sub(live):
         """Substeps for this frame: the looser of two independent gates.
@@ -1157,9 +1193,10 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 fcell = [0.0, 0.0, 0.0, False]
 
                 def _torque_fn(q_t, w_t, _b=b, _params=params, _grip=grip,
-                               _vcx=vcx, _vcy=vcy, _fc=fcell):
+                               _vcx=vcx, _vcy=vcy, _fc=fcell,
+                               _consts=tip_consts):
                     tau, fx, fy, slip = _contact_torque_force(
-                        q_t, w_t, _b, _params, _grip, _vcx, _vcy)
+                        q_t, w_t, _b, _params, _grip, _vcx, _vcy, _consts)
                     if not _fc[3]:
                         _fc[0], _fc[1], _fc[2], _fc[3] = fx, fy, slip, True
                     return tau

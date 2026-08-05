@@ -17,7 +17,15 @@ var _pid: int = -1
 var _out_dir: String = ""
 var _busy: bool = false
 var _t_started: float = 0.0
-const TIMEOUT_S := 300.0
+# Must exceed the WORST-CASE legitimate compute for the longest request, not
+# the typical one. A "match" runs t_max = 300 s of sim time (arc_pipeline.py)
+# and two-body battles measure ~1.15x SLOWER than realtime at 8000 rpm, worse
+# at higher spin — so a match that runs to the wire legitimately costs ~350 s+
+# and the old 300 s ceiling killed it mid-flight ("pipeline timed out").
+# Matches usually end early on topple/ring-out, which is why this only ever
+# failed intermittently. 1200 s leaves headroom at the documented 2.6x-slower
+# extreme while still catching a genuinely hung process.
+const TIMEOUT_S := 1200.0
 
 var _stream_path: String = ""
 var _stream_offset: int = 0
