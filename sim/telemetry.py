@@ -168,6 +168,67 @@ def mech_energy(step, body_meta, arena, params_g=9806.65):
     return rot_ke + trans_ke + m * params_g * z
 
 
+def rosette(alive, r_floor=5.0, min_gap=5):
+    """The "flower" tell: does the path trace petals, or just a circle?
+
+    Owner acceptance measure (2026-08-05 playtest): an attack-type bit like a
+    flat "will rise up from the bowl and descend again in a sort of
+    triquetra/trinity-knot-like shape". That is a ROSETTE — the radius
+    oscillates between apoapsis and periapsis while the azimuth advances, so
+    consecutive apoapses are separated by less than a full turn and the path
+    closes into petals. It is a strong tell precisely because three different
+    wrong behaviours all fail it in different ways:
+
+      * a top pinned against the arena wall traces a CIRCLE — apoapses exist
+        but `excursion` ~ 1.0 (measured 1.01 with the slope-relative contact
+        frame on: the tip's wheel drive pumps until the wall stops it)
+      * a top parked in the pocket has no apoapses at all
+      * a top spiralling straight in has apoapses with `excursion` ~ 1.0 and
+        a monotonically shrinking radius
+
+    Returns petals (360/advance), the median azimuth advance between
+    apoapses in degrees, the median apoapsis/periapsis ratio, and the apoapsis
+    count. `petals` is only meaningful when `excursion` is genuinely > 1 —
+    read them together.
+    """
+    if len(alive) < 8:
+        return {"petals": 0.0, "apo_advance_deg": 0.0, "excursion": 1.0,
+                "n_apoapses": 0}
+    rs = [math.hypot(s["x"], s["y"]) for s in alive]
+    # unwrapped azimuth, so an advance can exceed a full turn
+    un, acc, prev = [0.0], 0.0, math.atan2(alive[0]["y"], alive[0]["x"])
+    for s in alive[1:]:
+        th = math.atan2(s["y"], s["x"])
+        d = (th - prev + math.pi) % (2 * math.pi) - math.pi
+        acc += d
+        prev = th
+        un.append(acc)
+
+    apo = []
+    for i in range(2, len(rs) - 2):
+        if (rs[i] >= rs[i - 1] and rs[i] >= rs[i - 2]
+                and rs[i] > rs[i + 1] and rs[i] > rs[i + 2]
+                and rs[i] >= r_floor and (not apo or i - apo[-1] > min_gap)):
+            apo.append(i)
+    if len(apo) < 2:
+        return {"petals": 0.0, "apo_advance_deg": 0.0, "excursion": 1.0,
+                "n_apoapses": len(apo)}
+
+    advs, excs = [], []
+    for k in range(1, len(apo)):
+        i0, i1 = apo[k - 1], apo[k]
+        advs.append(abs(math.degrees(un[i1] - un[i0])))
+        excs.append(rs[i1] / max(min(rs[i0:i1 + 1]), 1e-6))
+    advs.sort()
+    excs.sort()
+    adv = advs[len(advs) // 2]
+    exc = excs[len(excs) // 2]
+    return {"petals": round(360.0 / adv, 2) if adv > 1e-6 else 0.0,
+            "apo_advance_deg": round(adv, 1),
+            "excursion": round(exc, 3),
+            "n_apoapses": len(apo)}
+
+
 def analyze_body(body_id, steps, arena, dt, park_speed):
     """Derive the behavior tells for one body over its alive lifetime."""
     R_bowl, R_out = _effective_geometry(arena)
@@ -242,6 +303,7 @@ def analyze_body(body_id, steps, arena, dt, park_speed):
         ],
         "final_speed_mm_s": round(speeds[-1], 1),
         "peak_speed_mm_s": round(max(speeds), 1),
+        "rosette": rosette(alive),
         "_series": {"t": ts, "r": rs, "speed": speeds, "drive": drv, "spin": spins},
     }
 
@@ -300,6 +362,11 @@ def render_report(traj, park_speed):
                      f" | path {t['path_length_mm']}mm")
         lines.append(f"   radius: mean {t['mean_radius_mm']}mm max {t['max_radius_mm']}mm"
                      f" | wall-zone {int(t['wall_zone_time_fraction']*100)}% of life")
+        ro = t["rosette"]
+        lines.append(f"   rosette: {ro['petals']} petals, advance "
+                     f"{ro['apo_advance_deg']}deg, excursion {ro['excursion']}x"
+                     f" over {ro['n_apoapses']} apoapses"
+                     f"  ({'FLOWER' if ro['excursion'] >= 1.25 and ro['petals'] >= 2 else 'no flower'})")
         sr = _downsample(t["_series"]["r"], 60)
         sv = _downsample(t["_series"]["speed"], 60)
         lines.append(f"   r(t)     {_sparkline(sr)}  0→{t['lifetime_s']}s")

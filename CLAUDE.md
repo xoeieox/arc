@@ -745,6 +745,42 @@ first (`numpy`, `trimesh`, `matplotlib`).
    translational half to stay isolated (leaving it on doubled the apparent
    rate, -21.5 vs -10.3 rad/s^2) — the confound its own docstring predicted.
 
+   Owner review of that landing (same day) confirmed the PHYSICS and
+   redirected the work: ringing out IS correct for a flat bit — "that bowl
+   design is too small to contain battling tops running at 8,000 RPM (ball
+   and needle would be fine) but flat would absolutely run around the bowl
+   and climb out". Measured and confirmed: with the frame on, tip archetype
+   decides containment (needle stays in 3k-20k rpm; ball stays in at 3k/8k
+   and rings out at 14k/20k; flat rings out at every rpm), and `K_WALL = 30`
+   is separately a leftover from the pre-frame speed scale (holds ~250 mm/s
+   against tops now orbiting at 800-930). Owner spin-life testing gives
+   20-45s on a well-balanced combo, so the sim's 27.5s driving flat bit is
+   in range and `c_roll = 0.085` stands (the earlier ~77s figure is not the
+   comparison for a top that is actually running).
+   The owner also set a new acceptance measure — the **flower pattern**: an
+   attack bit like a flat should "rise up from the bowl and descend again in
+   a sort of triquetra/trinity knot-like shape", and if it doesn't,
+   something is up. Implemented as `telemetry.rosette()` (apoapsis detection
+   -> petal count / azimuth advance / apoapsis-periapsis excursion, plus a
+   FLOWER / no-flower verdict in the telemetry report). **It does not
+   appear**: excursion measures 1.005 with the frame on and 1.022 with it
+   off — the radius varies by under 1%. Sweeping 18 stadium geometries
+   (R_BOWL 100-320, wall slope 0.5-1.2, profile exp 1.5/2.5, apron 0.05-0.20,
+   apron width 80/140mm) never exceeds 1.04, so a bigger stadium alone does
+   NOT produce it. All of it traces to one gap: the spin axis never tilts
+   onto the local surface (measured lean 1-4 deg against a slope-relative
+   lean of 20-40 deg), so the contact azimuth stays pinned downhill and the
+   drive is a constant tangential push instead of a direction that rotates
+   with the top's own precession — which is what should draw the petals. The
+   alignment torque exists (friction's radial component, ~1.5 deg/s at 8000
+   rpm) but the top leaves the bowl in under 4s. **Spin-axis alignment to the
+   local surface normal is therefore the next piece of work, and the flower
+   is a directly measurable pass/fail for it.** Also landed: `R_WALL_MM`
+   (defaults to `R_BOWL_MM`, strict no-op) splitting the stadium into centre
+   dish / gentle apron / boundary wall so `wall_probe`'s spring and strike
+   physics stop firing across the whole apron — plumbing for the enlarged
+   stadium, whose geometry is deliberately NOT changed yet.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 

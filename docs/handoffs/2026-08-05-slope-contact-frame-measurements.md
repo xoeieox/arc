@@ -226,7 +226,105 @@ predecessor doc flagged.
 
 ---
 
-## 6. Reproducing everything above
+## 6. Owner verdict (same day) and what it changed
+
+The owner reviewed §3 and confirmed the physics rather than the pathology:
+
+> "Maybe ringing out is the correct behavior? … that bowl design is too small
+> to contain battling tops running at 8,000 RPM (ball and needle would be
+> fine) but flat would absolutely run around the bowl and climb out."
+
+**Measured, and their prediction holds exactly.** Same body, same μ, tip
+geometry swapped, canonical rip launch, frame ON, `C_ROLL=0.085`:
+
+| tip | stock stadium (`K_WALL=30`) | `K_WALL=500` |
+|---|---|---|
+| needle (0.2 / 0.5) | stays in 3k→20k, 0.1-0.5 m path | same |
+| ball (0.5 / 5.0) | in at 3k/8k, **out at 14k/20k** | in at all rpm, 10 m paths |
+| flat (4.343 / 8.563) | **out at every rpm** (1.7-2.3 s) | in at all rpm, 5.5-19 m paths, sleeps out 16-36 s |
+
+So bit archetype decides containment — which is the behaviour the whole
+initiative was after. `K_WALL = 30` mm/s²/mm is separately confirmed as a
+leftover from the pre-frame speed scale (it holds ~250 mm/s; these tops orbit
+at 800-930).
+
+The owner also settled the spin-life question: their own testing gives
+**20-45 s on a well-balanced combo**, so the sim's 27.5 s driving flat bit is
+in range and `c_roll = 0.085` stands. The earlier ~77 s figure is not the
+comparison for a top that is actually running.
+
+### The new acceptance measure: the flower, and it does NOT appear
+
+> "One of the things that would be a good measuring stick is the 'flower
+> pattern' that emerges from an attack-type bit like flat … rise up from the
+> bowl and descend again in a sort of triquetra/trinity knot-like shape. If
+> flat doesn't do that in our sim, there's probably something up."
+
+Implemented as `telemetry.rosette()` (apoapsis detection → petal count, azimuth
+advance, apoapsis/periapsis excursion) and wired into the telemetry report.
+**Measured: excursion 1.005 with the frame on, 1.022 with it off** — i.e. the
+radius varies by well under 1%. There is no rosette in either model. Petal
+counts are meaningless at that excursion and are reported alongside it for
+exactly that reason.
+
+What the trace shows instead (flat bit, 8000 rpm, `R_BOWL=200`,
+`BOWL_WALL_SLOPE=0.8`, apron 0.12, `R_WALL=280`, `K_WALL=500`):
+
+| t (s) | 0 | 3 | 5 | 7.5 | 13.5 | 16 | 20 | 21 → 30 |
+|---|---|---|---|---|---|---|---|---|
+| r (mm) | 95 | 208 | 285 | 296 | 279 | 149 | 59 | **~50, parked** |
+| \|v\| (mm/s) | 446 | 982 | 1274 | **1667** | 709 | 579 | 170 | **2** |
+| lean (°) | 0 | 2.1 | 2.3 | 2.8 | 5.2 | 9.9 | 15.0 | 19-21 |
+
+Three separate wrong things, all visible at once:
+
+1. **Pinned, not orbiting.** The wheel drive pumps tangential speed until the
+   wall stops it, then keeps pumping — 1667 mm/s pressed against the boundary.
+   `v_r` stays near zero throughout; the orbit tracks its equilibrium radius
+   adiabatically instead of ringing around it.
+2. **Enlarging the stadium does not help.** Swept `R_BOWL` 100→320,
+   `BOWL_WALL_SLOPE` 0.5→1.2, `BOWL_PROFILE_EXP` 1.5/2.5, apron 0.05→0.20,
+   apron width 80/140 mm — **every** combination lands at excursion ≤ 1.04. The
+   top always runs out to the wall, because once it is on the gentle apron the
+   in-plane pull (`g·z'/(1+z'²)` ≈ 1160 mm/s² at slope 0.12) would need
+   r ≈ 620 mm to hold 850 mm/s. The apron is a one-way trap without the return
+   rail.
+3. **The late phase collapses rather than spiralling.** Between t=20 and t=21
+   speed drops 170 → 2 mm/s and the top parks at r≈50 with 20° lean for the
+   remaining 10 s of its life. That is the *same* pocket-park bistability as
+   §3: once world lean reaches ~20° the lean azimuth precesses, the drive
+   direction rotates with it, and net travel averages to nothing.
+
+**Diagnosis.** All three trace to one gap, the same one already named in §5:
+the spin axis never tilts onto the local surface. Measured lean is 1-4° while
+the slope-relative lean is 20-40°, so the contact azimuth stays pinned to the
+downhill direction and the drive is a constant tangential push instead of a
+direction that rotates with the top's own precession. The alignment torque
+does exist — the friction force's radial component gives
+`dθ/dt = h·μN/(I·ω)` ≈ 1.5 °/s at 8000 rpm — but the top escapes the bowl in
+under 4 s, so it never acts. A drive whose direction rotates at the precession
+rate is, I believe, precisely what draws the petals; a drive locked tangential
+can only draw a circle.
+
+That makes "give the spin axis a route to align with the local surface normal"
+(§5 item 1) not one of several options but **the** next piece of work, and the
+flower is now a directly measurable pass/fail for it.
+
+### Landed alongside this section
+
+- `telemetry.rosette()` + a `rosette:` line in the telemetry report, with a
+  `FLOWER` / `no flower` verdict (excursion ≥ 1.25 and petals ≥ 2).
+- `R_WALL_MM` (defaults to `R_BOWL_MM`, a strict no-op) splitting the stadium
+  into centre dish / gentle apron / boundary wall, so `wall_probe`'s spring and
+  strike physics no longer fire across the whole apron. This is the plumbing
+  the enlarged stadium needs; the geometry itself is deliberately NOT changed
+  yet, because resizing it while the frame is off would cost a gate re-anchor
+  for no behavioural gain, and resizing it with the frame on does not produce
+  the flower (point 2 above).
+
+---
+
+## 7. Reproducing everything above
 
 `.venv/bin/python` (the system `python3` has no numpy). Turn the frame on with
 `SLOPE_CONTACT_FRAME = 1` in `sim/params.py`, or `setattr` on a loaded params

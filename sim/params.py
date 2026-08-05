@@ -174,8 +174,23 @@ BOWL_PROFILE_EXP = 2.5     # z'(r) = SLOPE*(r/R_BOWL)^EXP: flat center pocket
                            # the radial swoop through the pocket gets on the
                            # now much wider dish (see stadium-acceptance-
                            # criteria.md's resize changelog)
-WALL_LEDGE_SLOPE = 0.0     # no ledge: past R_BOWL is a flat catch strip, not
-                           # a sloped shelf (was 0.15) — the rim IS the edge
+WALL_LEDGE_SLOPE = 0.0     # outer APRON slope past R_BOWL. 0.0 = flat catch
+                           # strip (the 2026-07-06 "the rim IS the edge"
+                           # design). A real stadium has a gentle apron here
+                           # that a fast attacker runs out onto before the
+                           # boundary catches it — set this together with
+                           # R_WALL_MM below.
+R_WALL_MM = R_BOWL_MM      # radius where the BOUNDARY WALL zone begins
+                           # (strike/spring physics — see battle.wall_probe).
+                           # Defaults to the centre dish rim, which is the
+                           # pre-2026-08-05 behaviour exactly: the two radii
+                           # coincided, so everything past the dish was
+                           # "wall". Setting R_WALL_MM > R_BOWL_MM opens a
+                           # third zone between them — the gentle apron above
+                           # — which is a plain surface, NOT a wall: no
+                           # spring, no strike, no spin scrub. Needed before
+                           # the stadium can be enlarged the way real ones are
+                           # shaped (centre bowl / apron / boundary).
 K_GRV_DAMP = 0.08          # rolling resistance on the stadium channel (1/s):
                            # a spinning tip glides; radial surges settle over
                            # a few orbits without eating the orbit itself

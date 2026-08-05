@@ -257,10 +257,11 @@ def _quake_direction(b, t):
 def dish_slope(r, params):
     """dz/dr of the stadium surface at radius r: a flat-centered dish that
     steepens into the outer wall, z'(r) = TAN * (r/R_BOWL)^EXP inside R_BOWL
-    (the identical surface Arena.gd renders), then the gentler exit ledge out
-    to R_OUT. Flat middle -> slow tops wander the pocket; steep wall -> fast
-    tops ride it over a wide speed range; the rim's slope drop is the exit
-    ramp a genuinely over-speed top escapes over (ring-out).
+    (the identical surface Arena.gd renders), then the gentler outer APRON out
+    to R_OUT. Flat middle -> slow tops wander the pocket; steep bowl wall ->
+    fast tops ride it over a wide speed range; the gentle apron past the bowl
+    is where a genuinely over-speed top runs (and where the boundary wall zone
+    eventually catches it, at R_WALL_MM — see wall_probe).
 
     Box stadium: the floor is flat everywhere, so this returns 0 unconditionally
     — which alone zeroes the in-plane gravity pull (step 2c) and the slope-tilt
@@ -380,12 +381,18 @@ def wall_probe(b, params):
         return (depth > 0.0 and not out), e_x, e_y, depth, out
 
     r = math.hypot(b.x, b.y)
-    R_BOWL = params.R_BOWL_MM
+    # The wall zone starts at R_WALL_MM, NOT at the end of the centre dish
+    # (2026-08-05): the stadium is three zones — centre bowl (r <= R_BOWL),
+    # a gentle outer APRON a fast top runs out onto, and only then the
+    # boundary wall. Before the apron existed the two radii coincided, so
+    # R_WALL_MM defaults to R_BOWL_MM and this is a strict no-op for any
+    # config that doesn't set it.
+    R_WALL = _param(params, "R_WALL_MM", params.R_BOWL_MM)
     R_OUT = _param(params, "R_OUT_MM", 110.0)
     if r <= 1e-9:
-        return False, 0.0, 0.0, r - R_BOWL, False
+        return False, 0.0, 0.0, r - R_WALL, False
     e_x, e_y = b.x / r, b.y / r
-    return (R_BOWL < r <= R_OUT), e_x, e_y, (r - R_BOWL), (r > R_OUT)
+    return (R_WALL < r <= R_OUT), e_x, e_y, (r - R_WALL), (r > R_OUT)
 
 
 def contact_tilt_factor(b, r, params):

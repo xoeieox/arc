@@ -187,6 +187,12 @@ PARAM_SPECS = [
        "request selects the box arena shape."),
     _p("BOX_OUT_MARGIN_MM", "Stadium", 0.0, 100.0,
        "Box stadium only: flat catch strip past the wall before ring-out."),
+    _p("R_WALL_MM", "Stadium", 40.0, 400.0,
+       "Radius where the boundary WALL begins. Between the centre dish "
+       "(R_BOWL_MM) and this, the stadium is a gentle outer apron a fast "
+       "attacker runs out onto — plain surface, no wall spring, no strike, "
+       "no spin scrub. Set equal to R_BOWL_MM for the old two-zone stadium "
+       "where the dish rim WAS the wall."),
 
     # ---- Spin & Stamina (decay, wobble, death) ----
     _p("K_DRAG_RESID", "Spin & Stamina", 0.0, 2.0e-3,
