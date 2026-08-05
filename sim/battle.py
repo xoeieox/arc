@@ -288,6 +288,38 @@ def dish_height(r, params):
     return z_rim + (r - R_BOWL) * _param(params, "WALL_LEDGE_SLOPE", 0.15)
 
 
+def surface_normal(x, y, params):
+    """Upward UNIT normal of the stadium surface at (x, y), world frame.
+
+    The stadium is a surface of revolution z = dish_height(r), so its upward
+    normal is (-z'(r) * e_r, 1) / sqrt(1 + z'^2). A flat floor (the box
+    stadium, the bowl's exact centre, or a zero-slope tuning config) returns
+    EXACTLY (0, 0, 1), which every slope-relative code path below uses as a
+    fast, bit-identical no-op branch — so flat-ground behaviour (and
+    score_tipcontact's parity criterion against the flat-ground reference
+    model) is untouched by the slope-relative frame.
+
+    Added 2026-08-05 (spin-decay remediation, step 2). Before this, tip
+    contact was solved entirely against the WORLD vertical — the long-
+    documented "flat-Earth contact approximation" in
+    docs/tipcontact-acceptance-criteria.md. That made an upright top sitting
+    on a real slope read as contacting flat-on at the centre of its facet
+    (full patch, no lever, no drive), when the physical truth is the exact
+    opposite: a gyroscopically upright top on a tilted surface contacts the
+    EDGE of its tip circle, and that edge drives it around the stadium like
+    a wheel. See docs/handoffs/2026-08-05-phase-a-landed-and-next-steps.md
+    §3 for the owner's playtest testimony this implements."""
+    r = math.hypot(x, y)
+    if r <= 1e-9:
+        return (0.0, 0.0, 1.0)
+    zp = dish_slope(r, params)
+    if zp == 0.0:
+        return (0.0, 0.0, 1.0)
+    inv = 1.0 / math.sqrt(1.0 + zp * zp)
+    k = -zp * inv / r
+    return (k * x, k * y, inv)
+
+
 def is_out_of_bounds(x, y, params):
     """Shape-generic ring-out test: has this point left the arena entirely?
     Shared by wall_probe() (per-substep wall physics) and the engine-level
@@ -398,7 +430,7 @@ def _sync_derived_pose(b):
     b.spin = float(b.omega_body[2])
 
 
-def _contact_point_body(q, b, params):
+def _contact_point_body(q, b, params, down_body=None):
     """Body-frame vector from COM to the tip's ground-contact point, derived
     from orientation + tip geometry — generalizes a_tip_of()'s scalar lever
     arm to a full 3D point for torque calculation. Not a mesh-collision
@@ -429,13 +461,28 @@ def _contact_point_body(q, b, params):
     underweighted leaned flat tips and needed the LEAN_0_RAD floor to give
     a resting top any lever at all. The exact solve needs no floor: the
     facet rim provides the near-upright lever, and the drilling term in
-    _contact_torque_force handles exactly-upright spin."""
-    w, x, y, z = q
-    down_x = 2.0 * (y * w - x * z)
-    down_y = -2.0 * (y * z + x * w)
+    _contact_torque_force handles exactly-upright spin.
+
+    Step 2 (2026-08-05): `down_body` generalizes "down" from the world
+    vertical to the LOCAL SURFACE normal — the unit vector pointing INTO the
+    stadium surface, expressed in the body frame. The lean angle this solve
+    branches on is then the body axis's tilt away from the local surface
+    normal, which is the angle that actually decides whether the tip sits
+    flush or rides its rim. Passing None keeps the world-vertical solve
+    (algebraically reduced from rotating (0,0,-1) into the body frame), which
+    is what flat ground and every external caller get — bit-identical to the
+    pre-step-2 code, so score_tipcontact's flat-ground parity criterion is
+    untouched. See surface_normal()."""
+    if down_body is None:
+        w, x, y, z = q
+        down_x = 2.0 * (y * w - x * z)
+        down_y = -2.0 * (y * z + x * w)
+        down_z = -(1.0 - 2.0 * (x * x + y * y))
+    else:
+        down_x, down_y, down_z = down_body
     dxy_norm = math.hypot(down_x, down_y)
-    axis_world_z = 1.0 - 2.0 * (x * x + y * y)
-    lean = math.acos(max(-1.0, min(1.0, axis_world_z)))
+    # lean measured from the supplied "up" (-down_body): acos(axis . up)
+    lean = math.acos(max(-1.0, min(1.0, -down_z)))
     h_tip = max(b.com_hr * b.r_max, 1e-6)
     if lean < b.tip_alpha_f:
         # facet regime: downhill point of the facet rim
@@ -443,10 +490,10 @@ def _contact_point_body(q, b, params):
             return (0.0, 0.0, -h_tip)
         a = b.tip_r_flat
         return (a * down_x / dxy_norm, a * down_y / dxy_norm, -h_tip)
-    # cap regime: sphere-center + r_curv * down_body (down_z = -axis_world_z)
+    # cap regime: sphere-center + r_curv * down_body
     cz = b.tip_r_curv * math.cos(b.tip_alpha_f) - h_tip
     rc = b.tip_r_curv
-    return (rc * down_x, rc * down_y, cz - rc * axis_world_z)
+    return (rc * down_x, rc * down_y, cz + rc * down_z)
 
 
 def _tip_consts(params):
@@ -462,7 +509,10 @@ def _tip_consts(params):
     return (_param(params, "G_MM_S2", 9806.65),
             _param(params, "LAMBDA_REG_MM_S", 5.0),
             _param(params, "A_PATCH_MAX_MM", 1.0),
-            _param(params, "K_DRAG_RESID", params.K_DRAG))
+            _param(params, "K_DRAG_RESID", params.K_DRAG),
+            _param(params, "C_ROLL", 0.0),
+            _param(params, "D_RIM_MM", 0.0),
+            bool(_param(params, "SLOPE_CONTACT_FRAME", 0)))
 
 
 def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
@@ -514,11 +564,19 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
 
     q/omega_body are scalar (w,x,y,z)/(x,y,z) tuples and the return is a
     scalar tuple, not numpy — see _contact_point_body's docstring for why
-    (this function is what's actually called up to 4x per RK4 substep)."""
-    G, LAMBDA, A_PATCH_MAX, K_DRAG = (
-        consts if consts is not None else _tip_consts(params))
+    (this function is what's actually called up to 4x per RK4 substep).
 
-    r_contact_body = _contact_point_body(q, b, params)
+    2026-08-05 adds three opt-in, default-off mechanisms, each a no-op at its
+    default so the whole function stays byte-identical to the previous model
+    out of the box: SLOPE_CONTACT_FRAME (solve contact against the local dish
+    normal instead of the world vertical — see surface_normal and
+    docs/handoffs/2026-08-05-slope-contact-frame-measurements.md for why it
+    ships off), C_ROLL (traverse/rolling resistance, both the spin-axis
+    torque and its translational counterpart) and D_RIM_MM (compliant-rim
+    patch). All three are parity-gated against tipcontact.py by
+    score_tipcontact crit8, which now sweeps every (c_roll, d_rim) corner."""
+    G, LAMBDA, A_PATCH_MAX, K_DRAG, C_ROLL, D_RIM, SLOPE_FRAME = (
+        consts if consts is not None else _tip_consts(params))
 
     # Shared rotation-matrix terms, computed ONCE for this q and reused
     # below for every rotate call in this function (4 of them: Fg_body,
@@ -549,15 +607,52 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
     # suggested ~19% for the pair; its per-call overhead inflates the
     # apparent cost of many-small-calls functions, so treat that as a
     # ceiling, not an estimate.
-    fg_c = -b.mass * G
-    # NOTE: written out in full rather than algebraically reduced to
-    # (r20*fg_c, r21*fg_c, r22*fg_c). At q = identity — every launch frame —
-    # r20 is +0.0, so the reduced form yields -0.0 where this summed form
-    # yields +0.0. Keep the zero terms: this is a pure perf refactor and the
-    # sign of zero is observable in the serialized trajectory.
-    Fg_body = (r00 * 0.0 + r10 * 0.0 + r20 * fg_c,
-               r01 * 0.0 + r11 * 0.0 + r21 * fg_c,
-               r02 * 0.0 + r12 * 0.0 + r22 * fg_c)
+    # --- local surface frame (step 2, 2026-08-05) --------------------------
+    # "Down" for the contact solve is INTO the stadium surface, not along the
+    # world vertical. On a flat floor (box stadium, the bowl's exact centre,
+    # a zero-slope config) surface_normal returns exactly (0,0,1) and every
+    # branch below collapses to the pre-step-2 arithmetic, expression for
+    # expression — so flat-ground output stays bit-identical and
+    # score_tipcontact's parity criterion (which probes at the origin) is
+    # untouched. On a real slope the body-frame down vector tilts with the
+    # dish, which is the whole point: a gyroscopically UPRIGHT top sitting on
+    # a slope then reads as leaned by the slope angle relative to its own
+    # contact plane, so the exact facet+cap solve puts its contact on the
+    # facet RIM (offset r_flat, downhill) instead of flat-on at the facet
+    # centre. That rim contact is what drives it around the stadium like a
+    # wheel, and (with c_roll > 0) what gives traverse resistance a lever to
+    # act on. See surface_normal() and the 2026-08-05 handoff §3.
+    nx, ny, nz = (surface_normal(b.x, b.y, params) if SLOPE_FRAME
+                  else (0.0, 0.0, 1.0))
+    if nz >= 1.0:
+        down_body = None
+        fg_c = -b.mass * G
+        # NOTE: written out in full rather than algebraically reduced to
+        # (r20*fg_c, r21*fg_c, r22*fg_c). At q = identity — every launch
+        # frame — r20 is +0.0, so the reduced form yields -0.0 where this
+        # summed form yields +0.0. Keep the zero terms: this is a pure perf
+        # refactor and the sign of zero is observable in the serialized
+        # trajectory.
+        Fg_body = (r00 * 0.0 + r10 * 0.0 + r20 * fg_c,
+                   r01 * 0.0 + r11 * 0.0 + r21 * fg_c,
+                   r02 * 0.0 + r12 * 0.0 + r22 * fg_c)
+    else:
+        # world->body rotation of -n_hat: (R.T @ v)_i = r0i*vx+r1i*vy+r2i*vz
+        db0 = -(r00 * nx + r10 * ny + r20 * nz)
+        db1 = -(r01 * nx + r11 * ny + r21 * nz)
+        db2 = -(r02 * nx + r12 * ny + r22 * nz)
+        down_body = (db0, db1, db2)
+        # The ground reaction balances only the NORMAL component of gravity,
+        # m*g*cos(slope) = m*g*nz; gravity's along-slope component is the
+        # in-plane pull the substep loop's step 2c already integrates into
+        # the grounded velocity channel. Applying full m*g here as well would
+        # double-count it. Same operand-order (negation) convention as the
+        # flat branch: Fg_body points INTO the surface, and the cross below
+        # takes tau = r_c x (-Fg_body) = Fg_body x r_c.
+        n_g = b.mass * G * nz
+        Fg_body = (n_g * db0, n_g * db1, n_g * db2)
+
+    r_contact_body = _contact_point_body(q, b, params, down_body)
     # Torque about COM: gravity itself contributes ZERO (it acts AT the
     # COM). What actually produces precession is the ground's NORMAL
     # REACTION force at the offset contact point, which — for a top not
@@ -587,7 +682,7 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
     # not a judgment call — score_airtime.py crit4 gates it directly.
     tau_gravity = (0.0, 0.0, 0.0) if b.airborne else rb.cross3_s(Fg_body, r_contact_body)
 
-    N = b.mass * G * grip
+    N = b.mass * G * nz * grip
     ob0, ob1, ob2 = omega_body[0], omega_body[1], omega_body[2]
     omega_world = (r00 * ob0 + r01 * ob1 + r02 * ob2,
                    r10 * ob0 + r11 * ob1 + r12 * ob2,
@@ -597,50 +692,130 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
                        r10 * rc0 + r11 * rc1 + r12 * rc2,
                        r20 * rc0 + r21 * rc1 + r22 * rc2)
     vc = rb.cross3_s(omega_world, r_contact_world)
-    # full slip = COM velocity + omega x r_c, horizontally projected (the
-    # ground constraint cancels the vertical component), Contensou-coupled
-    # with the patch's rotational slip: a fast-spinning patch is LUBRICATED
-    # laterally (F ~ mu*N*|v|/(a_eff*w_z) for small slip), which is what
-    # lets flat tips carry launch momentum instead of parking — and
-    # symmetrically fast translation starves the drilling torque. Direct
-    # scalar port of tipcontact.py's coupled law (KAPPA_TAU there); gated
-    # by score_tipcontact crit8 parity + the coupling criterion.
+    # full slip = COM velocity + omega x r_c, projected onto the local
+    # TANGENT PLANE (the surface constraint cancels the normal component, so
+    # friction never works the normal channel — the slope-relative
+    # generalization of the old horizontal projection). The COM velocity is
+    # itself constrained to the surface, so its normal-direction component is
+    # -(nx*vcx + ny*vcy)/nz, not zero. Contensou-coupled with the patch's
+    # rotational slip: a fast-spinning patch is LUBRICATED laterally
+    # (F ~ mu*N*|v|/(a_eff*w_n) for small slip), which is what lets flat tips
+    # carry launch momentum instead of parking — and symmetrically fast
+    # translation starves the drilling torque. Direct scalar port of
+    # tipcontact.py's coupled law (KAPPA_TAU there); gated by
+    # score_tipcontact crit8 parity + the coupling criterion.
     sx, sy = vcx + vc[0], vcy + vc[1]
-    slip_mag = math.hypot(sx, sy)
-    # a_eff = max(0, r_flat - r_curv*sin(lean)); sin(lean) from the shared
-    # R terms (axis_world_z = r22), no acos/sin round-trip needed
+    if down_body is None:
+        sz = 0.0
+        slip_mag = math.hypot(sx, sy)
+        w_n = omega_world[2]
+    else:
+        sz = -(nx * vcx + ny * vcy) / nz + vc[2]
+        s_n = sx * nx + sy * ny + sz * nz
+        sx -= s_n * nx
+        sy -= s_n * ny
+        sz -= s_n * nz
+        slip_mag = math.hypot(sx, sy, sz)
+        # spin component about the CONTACT NORMAL — what the drilling torque
+        # and the patch's rotational slip actually key on
+        w_n = (omega_world[0] * nx + omega_world[1] * ny
+               + omega_world[2] * nz)
     # flush-facet patch (tipcontact.patch_radius scalar port): the facet
     # only touches plane-on-plane within the elastic flush angle
     # (THETA_FLUSH); past it the contact is the bare rim point (a_eff=0,
     # plain point Coulomb — the flat tip's wheel drive). a_patch_max caps
     # at the elastic load-bearing patch (Hertzian, sub-mm) — a genuine
-    # Phase-C calibration dial.
-    lean_here = math.acos(min(max(r22, -1.0), 1.0))
-    if lean_here >= 0.03:  # tipcontact.THETA_FLUSH
+    # Phase-C calibration dial. `lean_here` is the SLOPE-RELATIVE lean (step
+    # 2): flushness is a property of the tip against the surface it is
+    # actually resting on, so an upright top out on the dish wall is NOT
+    # flush and an oppositely-leaning one can be. On flat ground this is
+    # acos(axis_world_z) exactly as before (r22 from the shared R terms, no
+    # acos/sin round-trip needed).
+    lean_here = math.acos(min(max(r22 if down_body is None else -down_body[2],
+                                  -1.0), 1.0))
+    if D_RIM > 0.0:
+        # COMPLIANT rim (tipcontact.patch_radius's d_rim branch, 2026-08-05):
+        # past flush the load rides an annular CRESCENT of radial width
+        # d_rim/sin(lean) rather than a zero-area rim point, so the patch
+        # thins like 1/sin(lean) but never vanishes — the Contensou
+        # spin/slide coupling and the drilling drain survive at every lean
+        # a real settled top actually holds. The flush angle becomes DERIVED
+        # (sin(theta_f) = d_rim/r_flat) instead of the THETA_FLUSH magic
+        # constant, and the branches meet continuously because
+        # d_rim/sin(lean) >= r_flat exactly when lean <= theta_f.
+        a0 = min(b.tip_r_flat, A_PATCH_MAX)
+        s_lean = math.sin(min(lean_here, math.pi / 2.0))
+        a_eff = a0 if s_lean <= 1e-12 else min(a0, D_RIM / s_lean)
+        aw = a_eff * w_n
+    elif lean_here >= 0.03:  # tipcontact.THETA_FLUSH
         a_eff = 0.0
         aw = 0.0
     else:
         a_eff = (min(b.tip_r_flat, A_PATCH_MAX)
                  * (1.0 - lean_here / 0.03))
-        aw = a_eff * omega_world[2]
+        aw = a_eff * w_n
     denom = math.sqrt(slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
     coeff_f = -b.mu_tip * N / denom
     fx, fy = coeff_f * sx, coeff_f * sy
-    # torque of the same (horizontal) force about the COM, world frame:
-    # r_c x (fx, fy, 0)
-    tau_cx = -r_contact_world[2] * fy
-    tau_cy = r_contact_world[2] * fx
-    tau_cz = r_contact_world[0] * fy - r_contact_world[1] * fx
+    # torque of the same (tangent-plane) force about the COM, world frame:
+    # r_c x F. fz is exactly 0 on flat ground, so this reduces to the old
+    # r_c x (fx, fy, 0) term for term.
+    if down_body is None:
+        tau_cx = -r_contact_world[2] * fy
+        tau_cy = r_contact_world[2] * fx
+        tau_cz = r_contact_world[0] * fy - r_contact_world[1] * fx
+    else:
+        fz = coeff_f * sz
+        tau_cx = r_contact_world[1] * fz - r_contact_world[2] * fy
+        tau_cy = r_contact_world[2] * fx - r_contact_world[0] * fz
+        tau_cz = r_contact_world[0] * fy - r_contact_world[1] * fx
 
-    # drilling (pivot) friction about world z, starved by translation slip
+    # drilling (pivot) friction about the CONTACT NORMAL, starved by
+    # translation slip (world z on flat ground)
     if a_eff > 0.0:
         KT = 2.15  # tipcontact.KAPPA_TAU (derived, not a dial)
-        tau_cz += -(2.0 / 3.0) * b.mu_tip * N * a_eff * aw / math.sqrt(
+        tau_drill = -(2.0 / 3.0) * b.mu_tip * N * a_eff * aw / math.sqrt(
             KT * KT * slip_mag * slip_mag + aw * aw + LAMBDA * LAMBDA)
+        if down_body is None:
+            tau_cz += tau_drill
+        else:
+            tau_cx += tau_drill * nx
+            tau_cy += tau_drill * ny
+            tau_cz += tau_drill * nz
 
     tau_contact = (r00 * tau_cx + r10 * tau_cy + r20 * tau_cz,
                    r01 * tau_cx + r11 * tau_cy + r21 * tau_cz,
                    r02 * tau_cx + r12 * tau_cy + r22 * tau_cz)
+
+    # TRAVERSE (rolling/hysteresis) RESISTANCE about the BODY spin axis —
+    # tipcontact.traverse_torque's scalar port (2026-08-05). Every other term
+    # above dissipates through SLIP and so goes silent exactly at rolling; a
+    # top riding its tip's rim finds that state and then coasts. Real rolling
+    # is never free: the contact sweeps around the tip's contact circle of
+    # radius a_c and each sweep loads/unloads the material irreversibly.
+    # Constant-magnitude (independent of |w|), so spin-down is LINEAR — the
+    # shape real decay has — and the a_c lever is what makes bit choice
+    # load-bearing (a needle contacts on its axis, a_c ~ 0). Added AFTER the
+    # world->body rotation because it acts about the body's own spin axis.
+    if C_ROLL > 0.0:
+        a_c = math.hypot(r_contact_body[0], r_contact_body[1])
+        if a_c > 0.0:
+            # linear taper through zero instead of a sign() discontinuity;
+            # 1.0 = tipcontact.OMEGA_ROLL_REG (rad/s)
+            ramp = ob2 / math.sqrt(ob2 * ob2 + 1.0)
+            tau_contact = (tau_contact[0], tau_contact[1],
+                           tau_contact[2] - C_ROLL * N * a_c * ramp)
+        # ...and the translational half (tipcontact.traverse_force): the
+        # contact also sweeps across the FLOOR, and the same hysteresis
+        # costs the same energy per unit of contact travel. This is what
+        # opposes the rim-contact Coulomb wheel drive — without it a body
+        # on its tip's rim accelerates until slip reaches zero at
+        # v = a_c*|w|, several times what the stadium can hold.
+        # 5.0 = tipcontact.V_ROLL_REG_MM_S (mm/s).
+        vc_mag2 = vcx * vcx + vcy * vcy
+        k_roll = -C_ROLL * N / math.sqrt(vc_mag2 + 25.0)
+        fx += k_roll * vcx
+        fy += k_roll * vcy
 
     omega_mag = rb.norm3_s(omega_body)
     coeff = -K_DRAG * b.k_drag_scale * b.I_spin * omega_mag
@@ -988,6 +1163,10 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     # (see _tip_consts) instead of via getattr on every one of the ~1.2M
     # _contact_torque_force calls a 20 s two-body battle makes.
     tip_consts = _tip_consts(params)
+    # traverse resistance contributes a second dissipative channel to the
+    # contact force; the dead-beat clamp below widens only when it is on, so
+    # c_roll = 0 stays bit-identical to the pre-2026-08-05 model.
+    c_roll_on = tip_consts[4] > 0.0
 
     def frame_n_sub(live):
         """Substeps for this frame: the looser of two independent gates.
@@ -1246,8 +1425,17 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 dvx = fx / b.mass * dt_sub * K_TIP_COUPLE
                 dvy = fy / b.mass * dt_sub * K_TIP_COUPLE
                 dv_mag = math.hypot(dvx, dvy)
-                if dv_mag > slip0 and dv_mag > 1e-12:
-                    s_clamp = slip0 / dv_mag
+                # dead-beat cap: the friction half can at most null the slip,
+                # the traverse-resistance half at most null the COM velocity
+                # (2026-08-05 — the traverse term is the second dissipative
+                # channel in this force, with its own zero-crossing scale).
+                # Their sum is the largest |dv| that stays one-sided, so the
+                # clamp remains purely dissipative relative to the unclamped
+                # step at any tuned mu / c_roll.
+                dv_cap = (slip0 + math.hypot(vcx, vcy) if c_roll_on
+                          else slip0)
+                if dv_mag > dv_cap and dv_mag > 1e-12:
+                    s_clamp = dv_cap / dv_mag
                     dvx *= s_clamp
                     dvy *= s_clamp
                 b.vx_drv += dvx

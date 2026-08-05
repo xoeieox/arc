@@ -709,6 +709,42 @@ first (`numpy`, `trimesh`, `matplotlib`).
    long-documented flat-Earth contact approximation, and that is battle.py
    work (next step).
 
+   Spin-decay/recoil remediation, step 2+3 LANDED 2026-08-05 (all 17 gates
+   green; `score_tipcontact.py` now 12/12 + 6 self-tests). **A fresh session
+   continuing this work should read
+   `docs/handoffs/2026-08-05-slope-contact-frame-measurements.md` FIRST** — it
+   records why the initiative's core fix ships DISABLED, three falsified
+   fixes, and the one decision that unblocks steps 4-5. Summary: the
+   slope-relative contact frame (`battle.surface_normal`, the long-documented
+   "flat-Earth contact approximation") is implemented and correct — with it
+   on, an upright top on the dish slope reads as riding the EDGE of its tip
+   circle (the owner's playtest description), the 2026-08-04 settle-and-coast
+   pathology disappears, and the rim lever alone gives a healthy -156 rpm/s
+   Coulomb drain. But rim contact makes the tip a WHEEL whose rolling ceiling
+   is `a_c*omega` = 3.6 m/s at 8000 rpm for PagodaCalm's measured 4.34mm
+   facet, against a bowl that can hold at most `sqrt(g*sin*cos*r)` = 0.79 m/s
+   (and `sin*cos <= 0.5` caps that for ANY slope), so every launch rings out.
+   It therefore ships behind `SLOPE_CONTACT_FRAME = 0`; with the flag off the
+   engine is byte-identical to the previous model (verified by trajectory
+   hash, bowl/box x solo/two-body). Steps 4 (gate re-anchor) and 5 (recoil
+   refit) are deliberately NOT started — re-anchoring against a model that
+   rings every launch out would bake the pathology into the gates, exactly
+   the mistake the predecessor doc warns about. Also landed, all default-off
+   and parity-gated at all four `(c_roll, d_rim)` corners: `battle.py` scalar
+   ports of `traverse_torque` and the compliant-rim `d_rim` patch branch,
+   plus `C_ROLL`/`D_RIM_MM` on the tuning surface (47 dials). One genuinely
+   NEW mechanism, `tipcontact.traverse_force` (crit12 + self-test S6): Phase A
+   charged rolling hysteresis only for the contact sweeping around the TIP,
+   but it also sweeps across the FLOOR as the body translates, and charging
+   one half without the other is what leaves the rim wheel-drive unopposed —
+   `F = -c_roll*N*v/sqrt(|v|^2 + V_ROLL_REG^2)`, same coefficient, no second
+   dial. Consistency win worth keeping: the `c_roll = 0.085` Phase A measured
+   from SPIN LIFE (owner target ~77s) independently predicts travel speed
+   `0.22*a_c*omega` ~ 800 mm/s at 8000 rpm, the real-world scale for a wide
+   flat bit. Criterion 10's rate measurement had to sever the new
+   translational half to stay isolated (leaving it on doubled the apparent
+   rate, -21.5 vs -10.3 rad/s^2) — the confound its own docstring predicted.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 

@@ -9,7 +9,7 @@ a config file fully describes "your physics".
 ## In-game (the settings panel)
 
 - **Physics Tuning…** on the title screen, or **Tuning…** on the setup
-  panel, opens the panel. 39 dials in 5 groups; hover a name for what it
+  panel, opens the panel. 47 dials in 5 groups; hover a name for what it
   does. Sliders cover the sensible range; the number field accepts any exact
   value (including outside the slider range — ranges are advisory).
 - During setup, every tweak **re-simulates your live preview line** within

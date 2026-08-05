@@ -1,10 +1,11 @@
 """score_tipcontact.py — gate for the unified tip-contact model.
 
-Implements docs/tipcontact-acceptance-criteria.md: 11 criteria anchored to
-closed-form sphere/rolling/precession physics, plus 5 anti-gaming self-tests
+Implements docs/tipcontact-acceptance-criteria.md: 12 criteria anchored to
+closed-form sphere/rolling/precession physics, plus 6 anti-gaming self-tests
 (S1 fabricated energy, S2 mu=0 never rolls, S3 severed COM coupling — i.e.
-exactly today's battle.py torque-only behavior, S4 severed drilling,
-S5 severed traverse resistance) that run FIRST and exit 2 if a broken
+exactly the pre-Phase-B battle.py torque-only behavior, S4 severed drilling,
+S5 severed traverse torque, S6 severed traverse force) that run FIRST and
+exit 2 if a broken
 mechanism would still pass. All runs integrate
 sim/tipcontact.py's force law through sim/rigidbody.py's full-state rk4_step —
 the same composition battle.py's Phase-B swap will use.
@@ -12,7 +13,7 @@ the same composition battle.py's Phase-B swap will use.
 Usage:
     python sim/score_tipcontact.py
 
-Exits 0 iff all 11 criteria pass; 1 on criteria failure; 2 on scorer
+Exits 0 iff all 12 criteria pass; 1 on criteria failure; 2 on scorer
 corruption (a self-test's deliberately-broken mechanism went undetected).
 No game code, no params.py, no stadium — flat plane, synthetic geometry only.
 """
@@ -447,7 +448,16 @@ def crit8_battle_parity():
     the two can never drift apart silently. Compared with aero drag off and
     grip=1 on random states; plus battle's one documented deviation (grip
     scales the traction normal force N but NOT the gravity-pivot term) must
-    be an exact linear N-scaling, nothing else."""
+    be an exact linear N-scaling, nothing else.
+
+    2026-08-05 (step 3): the sweep now runs every (c_roll, d_rim) corner —
+    both mechanisms off (the pre-step-3 model), traverse alone, compliant
+    rim alone, and both together — so the ported traverse torque and the
+    compliant-rim patch branch are held to the same parity bar as the rest
+    of the law, in both the flat-facet and rounded-cap regimes. Probed at
+    the arena ORIGIN, where battle's slope-relative contact frame (step 2)
+    reduces exactly to this module's flat-ground solve; that frame transform
+    is battle.py's own concern and is gated by score_stadium."""
     try:
         import battle
     except ImportError:                                # pragma: no cover
@@ -461,57 +471,63 @@ def crit8_battle_parity():
         SPIN_0_RPM = 3000.0         # Body launch default (unused here)
         A_PATCH_MAX_MM = 2.5        # non-default on purpose: proves battle
                                     # threads the elastic-patch cap through
+        C_ROLL = 0.0                # overwritten per sweep corner below
+        D_RIM_MM = 0.0
 
     r_max, com_hr = 40.0, 0.2       # com_h = com_hr * r_max = 8.0 mm
     tips = [(2.0, 0.0), (5.0, 0.5), (4.0, 4.0), (0.5, 0.2)]
+    corners = [(0.0, 0.0), (0.085, 0.0), (0.0, 0.05), (0.085, 0.05)]
     rng = np.random.default_rng(20260719)
     worst_tau, worst_f, worst_grip = 0.0, 0.0, 0.0
-    for r_curv, r_flat in tips:
-        props = {"total_mass_g": TOP_M, "I_spin": TOP_I[2],
-                 "com_height_ratio": com_hr,
-                 "r_env": [r_max] * 360,
-                 "tip_r_flat_mm": r_flat, "tip_r_curv_mm": r_curv,
-                 "mu_tip": TOP_MU}
-        body = battle.Body("A", props, {}, _P)
-        geom = tc.make_tip(r_curv, r_flat, com_hr * r_max)
-        for _ in range(50):
-            lean = rng.uniform(0.0, 0.6)
-            az = rng.uniform(0.0, 2.0 * math.pi)
-            q = np.array([math.cos(lean / 2.0),
-                          math.sin(lean / 2.0) * math.cos(az),
-                          math.sin(lean / 2.0) * math.sin(az), 0.0])
-            q = rb.quat_normalize(q)
-            omega = rng.uniform(-400.0, 400.0, size=3)
-            vx, vy = rng.uniform(-500.0, 500.0, size=2)
+    for c_roll, d_rim in corners:
+        _P.C_ROLL, _P.D_RIM_MM = c_roll, d_rim
+        for r_curv, r_flat in tips:
+            props = {"total_mass_g": TOP_M, "I_spin": TOP_I[2],
+                     "com_height_ratio": com_hr,
+                     "r_env": [r_max] * 360,
+                     "tip_r_flat_mm": r_flat, "tip_r_curv_mm": r_curv,
+                     "mu_tip": TOP_MU}
+            body = battle.Body("A", props, {}, _P)
+            geom = tc.make_tip(r_curv, r_flat, com_hr * r_max)
+            for _ in range(50):
+                lean = rng.uniform(0.0, 0.6)
+                az = rng.uniform(0.0, 2.0 * math.pi)
+                q = np.array([math.cos(lean / 2.0),
+                              math.sin(lean / 2.0) * math.cos(az),
+                              math.sin(lean / 2.0) * math.sin(az), 0.0])
+                q = rb.quat_normalize(q)
+                omega = rng.uniform(-400.0, 400.0, size=3)
+                vx, vy = rng.uniform(-500.0, 500.0, size=2)
 
-            state = rb.make_state(q=q, omega_body=omega, vx=vx, vy=vy)
-            tau_ref, f_ref = tc.tip_torque_force(
-                state, TOP_I, TOP_M, geom, TOP_MU, LAM,
-                a_patch_max=_P.A_PATCH_MAX_MM)
+                state = rb.make_state(q=q, omega_body=omega, vx=vx, vy=vy)
+                tau_ref, f_ref = tc.tip_torque_force(
+                    state, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                    a_patch_max=_P.A_PATCH_MAX_MM, c_roll=c_roll,
+                    d_rim=d_rim)
 
-            tau_b, fx, fy, _slip = battle._contact_torque_force(
-                tuple(q), tuple(omega), body, _P, 1.0, vx, vy)
-            scale_t = max(float(np.max(np.abs(tau_ref))), 1.0)
-            worst_tau = max(worst_tau, float(np.max(np.abs(
-                np.array(tau_b) - tau_ref))) / scale_t)
-            scale_f = max(float(np.max(np.abs(f_ref))), 1.0)
-            worst_f = max(worst_f, max(abs(fx - f_ref[0]),
-                                       abs(fy - f_ref[1])) / scale_f)
+                tau_b, fx, fy, _slip = battle._contact_torque_force(
+                    tuple(q), tuple(omega), body, _P, 1.0, vx, vy)
+                scale_t = max(float(np.max(np.abs(tau_ref))), 1.0)
+                worst_tau = max(worst_tau, float(np.max(np.abs(
+                    np.array(tau_b) - tau_ref))) / scale_t)
+                scale_f = max(float(np.max(np.abs(f_ref))), 1.0)
+                worst_f = max(worst_f, max(abs(fx - f_ref[0]),
+                                           abs(fy - f_ref[1])) / scale_f)
 
-            # grip deviation check: friction+drilling scale linearly with
-            # grip; the gravity-pivot term (grip-independent by design) is
-            # tau at grip=0 with zero velocity coupling
-            tau_g0, f0x, f0y, _ = battle._contact_torque_force(
-                tuple(q), tuple(omega), body, _P, 0.0, vx, vy)
-            tau_h, hx, hy, _ = battle._contact_torque_force(
-                tuple(q), tuple(omega), body, _P, 0.5, vx, vy)
-            pred = tuple(g0 + 0.5 * (t1 - g0)
-                         for g0, t1 in zip(tau_g0, tau_b))
-            worst_grip = max(
-                worst_grip,
-                max(abs(a - p) for a, p in zip(tau_h, pred)) / scale_t,
-                abs(hx - 0.5 * fx) / scale_f, abs(hy - 0.5 * fy) / scale_f,
-                abs(f0x) / scale_f, abs(f0y) / scale_f)
+                # grip deviation: friction+drilling+traverse scale linearly with
+                # grip; the gravity-pivot term (grip-independent by design) is
+                # tau at grip=0 with zero velocity coupling
+                tau_g0, f0x, f0y, _ = battle._contact_torque_force(
+                    tuple(q), tuple(omega), body, _P, 0.0, vx, vy)
+                tau_h, hx, hy, _ = battle._contact_torque_force(
+                    tuple(q), tuple(omega), body, _P, 0.5, vx, vy)
+                pred = tuple(g0 + 0.5 * (t1 - g0)
+                             for g0, t1 in zip(tau_g0, tau_b))
+                worst_grip = max(
+                    worst_grip,
+                    max(abs(a - p) for a, p in zip(tau_h, pred)) / scale_t,
+                    abs(hx - 0.5 * fx) / scale_f, abs(hy - 0.5 * fy) / scale_f,
+                    abs(f0x) / scale_f, abs(f0y) / scale_f)
     return {"pass": worst_tau < 1e-9 and worst_f < 1e-9 and worst_grip < 1e-9,
             "worst_tau": worst_tau, "worst_f": worst_f,
             "worst_grip": worst_grip}
@@ -555,6 +571,14 @@ def crit10_traverse(sever=False):
     def sim(c_roll, g, spin=SPIN, lean=0.35):
         st = _top_state(g, lean, spin)
         fn = tc.make_torque_force_fn(g, TOP_MU, LAM, c_roll=c_roll)
+        # This criterion is about the ROTATIONAL half only. Traverse
+        # resistance's translational half (traverse_force, crit12) also
+        # changes the trajectory, and through it the slip that feeds the
+        # sliding/drilling spin drain — so leaving it on would make the
+        # differencing below measure both halves at once (measured: it
+        # roughly doubles the apparent rate). Sever it in the c_roll runs so
+        # the two runs differ by exactly one mechanism.
+        fn = _sever_traverse_force(fn, c_roll)
         if sever:
             fn = _sever_traverse(fn, g, c_roll)
         out = [st.copy()]
@@ -680,6 +704,110 @@ def crit11_compliant_rim():
             "jump": b_jump, "rigid20": rigid, "comp20": comp}
 
 
+def crit12_traverse_force(sever=False):
+    """Traverse resistance's TRANSLATIONAL half — the counterpart that keeps
+    the rim-contact wheel drive bounded.
+
+    traverse_torque charges hysteresis for the contact sweeping around the
+    tip's own contact circle; the contact also sweeps across the FLOOR
+    whenever the body translates, and the same loading/unloading cycle costs
+    the same energy per unit of contact travel. Charging only the rotational
+    half is not conservative — it leaves the Coulomb force at a rim contact
+    as an unopposed wheel drive (measured 2026-08-05: a body accelerates to
+    slip-zero at v = a_c*omega, ~3.6 m/s for a 4.34 mm facet at 8000 rpm).
+
+    (a) Closed form: a body coasting on its tip with no spin decelerates at
+        exactly c_roll*g, a CONSTANT rate, independent of speed.
+    (b) Default-off: c_roll=0 leaves the force bit-identical (also covered by
+        crit10b, repeated here because this is a different code path).
+    (c) Balance: with the drive and the resistance both active the travel
+        speed converges to the closed-form equilibrium
+        v = a_c*w*(1 - k/sqrt(1-k^2)), k = c_roll/mu — i.e. the mechanism
+        actually BOUNDS the wheel drive rather than merely slowing it.
+    (d) Strictly dissipative in every travel direction, and dissipation_power
+        accounts for it (a sign error would be a free-energy source).
+    """
+    C_ROLL = 0.085
+    geom = tc.make_tip(8.563, 4.343, 6.214)       # Tier-0-scale wide flat tip
+    N = TOP_M * G
+
+    # (a) pure translation, zero spin: the only horizontal force is traverse
+    # resistance, so the deceleration is exactly c_roll*g.
+    dt, t_end = 1e-3, 0.5
+    st = rb.make_state(q=np.array([1.0, 0.0, 0.0, 0.0]),
+                       omega_body=np.zeros(3), vx=800.0, vy=0.0)
+    fn = tc.make_torque_force_fn(geom, 0.0, LAM, c_roll=C_ROLL)  # mu=0
+    if sever:
+        fn = _sever_traverse_force(fn)
+    v0 = 800.0
+    for _ in range(int(round(t_end / dt))):
+        st = rb.rk4_step(st, dt, TOP_I, TOP_M, fn)
+    v1 = float(np.hypot(*rb.vel_of(st)))
+    obs_dec = (v0 - v1) / t_end
+    pred_dec = C_ROLL * G
+    a_err = abs(obs_dec - pred_dec) / pred_dec
+    a_pass = a_err < 0.02
+
+    # (b) default-off
+    s = _top_state(geom, 0.35, SPIN)
+    _, f0 = tc.tip_torque_force(s, TOP_I, TOP_M, geom, TOP_MU, LAM)
+    _, f1 = tc.tip_torque_force(s, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                                c_roll=0.0)
+    b_pass = bool(np.array_equal(f0, f1))
+
+    # (c) the wheel-drive balance. A body held at a fixed rim contact by the
+    # d_rim patch, spinning, free to translate: without the translational
+    # half it runs away to a_c*w; with it, it converges to the closed form.
+    a_c = tc.contact_offset_body(rb.q_of(_top_state(geom, 0.2, SPIN)), geom)
+    k = C_ROLL / TOP_MU
+    v_pred = a_c * SPIN * (1.0 - k / math.sqrt(1.0 - k * k))
+    st = _top_state(geom, 0.2, SPIN)
+    fn = tc.make_torque_force_fn(geom, TOP_MU, LAM, c_roll=C_ROLL,
+                                 d_rim=0.05)
+    dt2 = 2e-4
+    vmax = 0.0
+    for _ in range(int(round(1.5 / dt2))):
+        st = rb.rk4_step(st, dt2, TOP_I, TOP_M, fn)
+        vmax = max(vmax, float(np.hypot(*rb.vel_of(st))))
+    ceiling = a_c * SPIN
+    # bounded well below the unopposed rolling ceiling, and in the same
+    # ballpark as the closed-form equilibrium (the exact value drifts with
+    # lean/spin over the window, hence the wide band on the prediction)
+    c_pass = vmax < 0.6 * ceiling and vmax > 0.2 * v_pred
+
+    # (d) dissipative in every direction + accounted in dissipation_power
+    d_pass, worst_p = True, 0.0
+    for ang in (0.0, 1.1, 2.4, 4.0, 5.6):
+        s = rb.make_state(q=np.array([1.0, 0.0, 0.0, 0.0]),
+                          omega_body=np.array([0.0, 0.0, SPIN]),
+                          vx=300.0 * math.cos(ang), vy=300.0 * math.sin(ang))
+        f = tc.traverse_force(s, N, C_ROLL)
+        vx, vy = rb.vel_of(s)
+        if f[0] * vx + f[1] * vy >= 0.0:
+            d_pass = False
+        p = tc.dissipation_power(s, TOP_I, TOP_M, geom, TOP_MU, LAM,
+                                 c_roll=C_ROLL)
+        worst_p = max(worst_p, p)
+        if p > 1e-9:
+            d_pass = False
+
+    return {"pass": a_pass and b_pass and c_pass and d_pass,
+            "a_err": a_err, "obs_dec": obs_dec, "pred_dec": pred_dec,
+            "b_pass": b_pass, "vmax": vmax, "ceiling": ceiling,
+            "v_pred": v_pred, "c_pass": c_pass, "d_pass": d_pass,
+            "worst_p": worst_p, "a_pass": a_pass}
+
+
+def _sever_traverse_force(fn, c_roll=0.085):
+    """Subtract an independently-recomputed traverse FORCE — proves crit12a
+    detects the missing translational half, and lets crit10 isolate the
+    rotational half from it."""
+    def wrapped(state, I_diag, mass):
+        tau, F = fn(state, I_diag, mass)
+        return tau, F - tc.traverse_force(state, mass * G, c_roll)
+    return wrapped
+
+
 def _sever_traverse(fn, geom, c_roll):
     """Subtract an independently-recomputed traverse torque — proves crit10a
     detects a missing mechanism without adding test hooks to the model."""
@@ -750,6 +878,13 @@ def self_tests():
               "resistance rate check", file=sys.stderr)
         sys.exit(2)
 
+    # S6: severed translational traverse must fail crit12's closed-form
+    # deceleration
+    if crit12_traverse_force(sever=True)["a_pass"]:
+        print("SCORER ERROR: model with the translational traverse half "
+              "severed passed the coast-down rate check", file=sys.stderr)
+        sys.exit(2)
+
 
 # --------------------------------------------------------------------------
 # Main scorer
@@ -768,9 +903,10 @@ def score():
     r9 = crit9_coupling()
     r10 = crit10_traverse()
     r11 = crit11_compliant_rim()
+    r12 = crit12_traverse_force()
     dv = convergence_note(r2)
 
-    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11]
+    results = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12]
     n_pass = sum(1 for r in results if r["pass"])
 
     w = 74
@@ -810,12 +946,16 @@ def score():
     print(f"{t(r11)} 11. Compliant rim patch  off_exact={r11['a_pass']} "
           f"jump={r11['jump']:.1e}  a_eff@20deg rigid={r11['rigid20']:.3f} "
           f"-> compliant={r11['comp20']:.3f} mm")
+    print(f"{t(r12)} 12. Traverse resistance (travel) "
+          f" decel={r12['obs_dec']:.1f} vs {r12['pred_dec']:.1f} mm/s^2"
+          f"  off_exact={r12['b_pass']}  v_bounded={r12['vmax']:.0f} of "
+          f"{r12['ceiling']:.0f} mm/s ceiling  dissipative={r12['d_pass']}")
     print(f"  note: crit2a dt/2 convergence shift = {dv:.3f} mm/s "
           f"(tol/4 = {0.01 * r2['a']['pred'] / 4:.3f})")
     print("━" * w)
-    verdict = "PASS" if n_pass == 11 else f"{n_pass}/11 PASS"
+    verdict = "PASS" if n_pass == 12 else f"{n_pass}/12 PASS"
     print(f"RESULT: {verdict}")
-    return n_pass == 11
+    return n_pass == 12
 
 
 def main():

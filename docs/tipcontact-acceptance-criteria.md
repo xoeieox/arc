@@ -187,9 +187,11 @@ dt sensitivity.
 S1 — a fabricated energy series with a mid-run increase must fail criterion
 7's band check. S2 — μ=0: the sphere never rolls; criterion 2a's checker must
 FAIL. S3 — severed COM coupling: a scorer-side wrapper that zeroes
-`force_world` (i.e., exactly today's battle.py behavior: friction as
+`force_world` (i.e., exactly the pre-Phase-B battle.py behavior: friction as
 torque-only) must FAIL criteria 2a AND 2b. S4 — severed drilling: a wrapper
-zeroing the drilling torque must FAIL criterion 4b. All wrappers live in the
+zeroing the drilling torque must FAIL criterion 4b. S5 — severed traverse
+torque must FAIL criterion 10's closed-form rate. S6 — severed traverse
+*force* must FAIL criterion 12's coast-down rate. All wrappers live in the
 scorer; the model has no test hooks.
 
 ---
@@ -302,6 +304,38 @@ the derivative rather than a discontinuity; (c) at a realistic 20° lean the
 rigid form gives exactly 0 while the compliant form keeps a finite patch that
 shrinks with further lean — the direct regression guard on the bug above.
 
+**12. Traverse resistance — the translational half** (`traverse_force`,
+same opt-in `c_roll`). `traverse_torque` charges hysteresis for the contact
+sweeping around the tip's own contact circle (travel rate `|ω₃|·a_c`); the
+contact *also* sweeps across the FLOOR whenever the body translates (travel
+rate `|v_com|`), and the same loading/unloading cycle costs the same energy per
+unit of contact travel. Charging only the rotational half is not a conservative
+simplification — it leaves the Coulomb force at a rim contact as an **unopposed
+wheel drive** (measured 2026-08-05, with the slope-relative frame on: the body
+accelerates until slip reaches zero at `v = a_c·ω`, ≈3.6 m/s for a 4.34 mm facet
+at 8000 rpm, against ≈0.79 m/s of stadium holding capacity). So
+`F_roll = −c_roll·N·v_com/√(|v_com|² + V_ROLL_REG²)` — one coefficient, two
+channels, no second dial. Gated on: (a) closed form — a body coasting on its tip
+with μ=0 decelerates at exactly `c_roll·g`, a constant rate independent of speed
+(measured 833.5 vs 833.6 mm/s²); (b) `c_roll = 0` leaves the force
+bit-identical; (c) boundedness — with drive and resistance both live, travel
+converges well below the unopposed rolling ceiling and near the closed-form
+equilibrium `v = a_c·ω·(1 − k/√(1−k²))`, `k = c_roll/μ`; (d) strictly
+dissipative in every travel direction, and accounted for in
+`dissipation_power`.
+
+The balance is a real consistency check on `c_roll`, not a second fit: the same
+0.085 measured from **spin life** against the owner's ~77 s target gives
+`k = 0.63` and hence `v = 0.22·a_c·ω` = **≈800 mm/s at 8000 rpm**, which is the
+observed real-world travel scale for a wide flat bit. Two independent
+observables, one coefficient.
+
+Note this term is what criterion 10's own docstring warned about: trajectory
+differencing cannot isolate a mechanism that changes the trajectory. Criterion
+10's rate measurement now severs the translational half in both runs so the two
+differ by exactly one mechanism (leaving it on roughly doubled the apparent
+rate — measured −21.5 vs a predicted −10.3 rad/s²).
+
 **Measured effect** (PagodaCalm fixture, `tipcontact.py` standalone, 8000 rpm):
 at `c_roll = 0.085` spin life is 75-109 s against an owner-confirmed real
 target of ~77 s, with a constant-torque linear backbone, and a needle/flat
@@ -332,8 +366,16 @@ module has no dish geometry at all.
   battle.py keeps two documented layers on top of the pure model: grip
   (`contact_tilt_factor` scales the traction N; the gravity-pivot term
   keeps full m·g) and the flat-Earth contact approximation (lean is
-  measured against the WORLD vertical, not the local dish normal — a
-  slope-relative contact frame remains future work).
+  measured against the WORLD vertical, not the local dish normal).
+  **Update 2026-08-05:** battle.py now *implements* a slope-relative contact
+  frame (`surface_normal`, `SLOPE_CONTACT_FRAME`) but ships it OFF — the frame
+  is correct and incomplete, and the rolling ceiling it exposes is larger than
+  the stadium can hold. Measurements, three falsified fixes, and the decision
+  that unblocks it:
+  `docs/handoffs/2026-08-05-slope-contact-frame-measurements.md`. With the flag
+  off the engine is byte-identical to the pre-change model, so criterion 8's
+  parity (probed at the arena origin, where the frame reduces to this module's
+  flat-ground solve) holds either way.
 - **Liftoff, bounce, airborne.** Quasi-static contact only; the vertical DOF
   (Phase 2 airtime substrate) reconnects in Phase B.
 - **Aero drag, bowls/dish geometry, two-body collision, wall strikes** — all

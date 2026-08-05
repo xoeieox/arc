@@ -91,6 +91,27 @@ flag a poisoned catalog entry smuggling in a blocklisted solver constant.
   builds the panel from a live `tuning_spec` fetch and tags the match
   request with a default-valued override (`AUTOPILOT TUNING: panel ok`).
 
+## Changelog — 2026-08-05: traverse-resistance dials added
+
+Two dials for the spin-decay remediation's opt-in mechanisms, both shipping
+at 0 (off) so the catalog change is behaviour-neutral and criterion 2's
+default-identity replay is unaffected:
+
+- **C_ROLL** — traverse (rolling/hysteresis) resistance. The only dissipative
+  term in the contact model that does *not* work through slip, and therefore
+  the only one that survives once a tip settles into rolling. Drives BOTH the
+  spin-axis torque and its translational counterpart from one coefficient
+  (`tipcontact.traverse_torque` / `traverse_force`).
+- **D_RIM_MM** — compliant-rim indentation depth. Above 0 the load-bearing
+  patch thins like `d_rim/sin(lean)` instead of snapping to zero past ~1.7°,
+  which keeps the drilling drain and the Contensou coupling alive at real
+  settled leans.
+
+Both are uncalibrated (`C_ROLL = 0.085` is the measured candidate) and both
+were measured against the slope-relative contact frame, which ships disabled —
+see `docs/handoffs/2026-08-05-slope-contact-frame-measurements.md`. Catalog
+size 45 -> 47.
+
 ## Changelog — 2026-07-19: Phase B — drive dials retired, floor dials added
 
 The "Tip Drive & Movement" group lost its authored-drive dials

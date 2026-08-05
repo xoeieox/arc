@@ -85,6 +85,23 @@ PARAM_SPECS = [
        "friction is a tip-material x floor-material pair, and this dial is "
        "the stadium surface. Lower = slick floor (launches carry, tops "
        "glide, gentler spin drain); higher = grippy floor."),
+    _p("C_ROLL", "Tip Drive & Movement", 0.0, 0.3,
+       "Traverse (rolling) resistance — the hysteresis loss as the contact "
+       "sweeps around the tip AND across the floor. Unlike every other term "
+       "in the contact model it does NOT work through slip, so it is the "
+       "only drain that survives once a tip settles into rolling. Higher = "
+       "shorter, more linear spin-down and slower travel; 0 = off (a "
+       "rim-riding tip then coasts). Uncalibrated: 0.085 measured on "
+       "PagodaCalm lands both the ~77s spin life and the ~800mm/s travel "
+       "speed, but the default ships at 0 until the slope-relative contact "
+       "frame it was measured against ships too.", step=0.001),
+    _p("D_RIM_MM", "Tip Drive & Movement", 0.0, 0.5,
+       "Compliant-rim indentation depth (mm). 0 = rigid facet: past ~1.7deg "
+       "of lean the load-bearing patch is exactly zero, which switches off "
+       "both the drilling drain and the Contensou spin/slide lubrication at "
+       "every lean a settled top actually holds. Above 0 the patch thins "
+       "like d_rim/sin(lean) but never vanishes, so high-rpm burnout can "
+       "happen. Uncalibrated.", step=0.005),
     _p("MU_TIP_DEFAULT", "Tip Drive & Movement", 0.01, 0.8,
        "Default tip-floor friction when the bit mesh is unmeasurable. "
        "Feeds BOTH spin drain and drive force."),

@@ -69,6 +69,72 @@ A_PATCH_MAX_MM = 1.0         # elastic load-patch cap on the spinning-patch
                              # patch. Range ~0.3-3.0. A genuine calibration
                              # dial: real spin-decay measurements (SwitchPro)
                              # pin it in Phase C.
+SLOPE_CONTACT_FRAME = 0      # 0/1 — solve tip contact against the LOCAL DISH
+                             # NORMAL instead of the world vertical
+                             # (battle.surface_normal; the long-documented
+                             # "flat-Earth contact approximation" in
+                             # docs/tipcontact-acceptance-criteria.md). ON, an
+                             # upright top sitting on the dish slope correctly
+                             # reads as riding the EDGE of its tip circle
+                             # rather than flat-on at its centre, which is the
+                             # owner's playtest description of real flat-bit
+                             # behaviour and which also restores a healthy
+                             # spin drain out on the dish (measured: the
+                             # settled-in-the-pocket coasting of the
+                             # 2026-08-04 diagnosis disappears).
+                             #
+                             # SHIPPED OFF (2026-08-05) — the frame is
+                             # correct but INCOMPLETE, and turning it on
+                             # alone is not playable. Rim contact makes the
+                             # tip a WHEEL whose rolling ceiling is
+                             # a_c*omega: PagodaCalm's measured 4.34mm facet
+                             # at 8000 rpm gives 3.6 m/s, while a 160mm bowl
+                             # at BOWL_WALL_SLOPE=0.5 can hold at most
+                             # sqrt(g*sin*cos*r) ~ 0.79 m/s. Traverse
+                             # resistance (C_ROLL, both halves) caps the
+                             # measured travel near 0.8 m/s at c_roll ~ 0.085
+                             # — the same value that lands spin life on the
+                             # owner-confirmed ~77s target, a real
+                             # consistency win — but the ceiling still scales
+                             # linearly with rpm, so the canonical rip launch
+                             # still rings out at 8000+ rpm. Closing that
+                             # needs a decision this session was not scoped
+                             # to make (audit tip_r_flat_mm / add spin-axis
+                             # alignment to the local normal / re-anchor the
+                             # stadium's outer wall). Full measurements and
+                             # options:
+                             # docs/handoffs/2026-08-05-slope-contact-frame-
+                             # measurements.md
+C_ROLL = 0.0                 # traverse (rolling/hysteresis) resistance,
+                             # dimensionless loss fraction — see
+                             # tipcontact.traverse_torque and battle.py's
+                             # scalar port. Every OTHER dissipative term in
+                             # the tip model works through SLIP, so all of
+                             # them go silent exactly at rolling and a top
+                             # riding its tip's rim coasts forever (measured
+                             # 2026-08-04: slip collapsing 3118 -> 2.8 mm/s,
+                             # spin draining -0.1 rpm/s with aero disabled).
+                             # This is the drain that survives rolling:
+                             # tau = -C_ROLL*N*a_c, constant-magnitude, so
+                             # spin-down is LINEAR (the shape real decay has,
+                             # per the owner's playtest testimony) and the
+                             # contact-offset lever a_c is what makes bit
+                             # choice load-bearing. UNCALIBRATED starting
+                             # value — same convention as K_VKICK/K_QUAKE_*;
+                             # Phase C (video / SwitchPro) pins it.
+D_RIM_MM = 0.0               # compliant-rim elastic indentation depth, mm —
+                             # tipcontact.patch_radius's d_rim branch. 0.0 is
+                             # the rigid facet: past THETA_FLUSH (1.72 deg)
+                             # the load-bearing patch is exactly zero, which
+                             # disables the Contensou spin/slide coupling AND
+                             # the drilling drain at every lean a real settled
+                             # top actually holds (measured 20.9 deg on
+                             # PagodaCalm). With D_RIM_MM > 0 the patch thins
+                             # like d_rim/sin(lean) but never vanishes, so the
+                             # high-rpm "burnout" (too fast to get traction)
+                             # the owner describes can happen, and the flush
+                             # angle becomes DERIVED rather than a magic
+                             # constant. UNCALIBRATED starting value.
 K_DRAG_RESID = 6.0e-4        # aerodynamic drag torque coefficient, rigid-body
                              # engine (sim/rigidbody.py + battle.py's
                              # _rotational_torque). Re-derived 2026-07-11 for the

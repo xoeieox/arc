@@ -80,6 +80,12 @@ Forces/torques (all derived — zero tuned gains):
     with a_c = contact_offset_body. Constant-magnitude, so spin-down is
     LINEAR rather than an w^2 fast-drop-then-tail, and the a_c lever makes
     bit choice load-bearing. See traverse_torque for the full derivation.
+    The SAME loss also acts on translation — the contact sweeps across the
+    FLOOR as well as around the tip — so traverse_force adds
+        F_roll = -c_roll * N * v_com/sqrt(|v_com|^2 + V_ROLL_REG^2)
+    from the same coefficient and the same normal load. Charging only the
+    rotational half leaves the rim-contact Coulomb WHEEL drive with nothing
+    opposing it; see traverse_force for the measured consequence.
 
 Known, documented approximations: the patch coupling reuses the RIM
 contact point's slip as its translation measure (one contact point, not a
@@ -121,6 +127,12 @@ PHI_TILT_GUARD = 1e-7
 # resisting torque tapers linearly to zero instead of switching sign, so a
 # near-stopped top does not chatter. rad/s.
 OMEGA_ROLL_REG = 1.0
+
+# Same regularization for the TRANSLATIONAL half of traverse resistance
+# (traverse_force): below this COM speed the resisting force tapers to zero
+# instead of switching sign. mm/s — the LAMBDA-scale analogue of
+# OMEGA_ROLL_REG.
+V_ROLL_REG_MM_S = 5.0
 
 TipGeom = namedtuple("TipGeom", ["r_curv", "r_flat", "com_h", "lean_max"])
 TipGeom.__doc__ = """Tip contact geometry (mm / rad), all caller-supplied:
@@ -308,6 +320,45 @@ def traverse_torque(q, omega_body, geom, N, c_roll):
     return -c_roll * N * a_c * ramp
 
 
+def traverse_force(state, N, c_roll):
+    """Translational half of traverse (rolling) resistance, world frame
+    [g*mm/s^2]. Returns (Fx, Fy).
+
+    traverse_torque above charges hysteresis for the contact sweeping around
+    the TIP's own contact circle (travel rate |w3|*a_c). The contact ALSO
+    sweeps across the FLOOR whenever the body translates (travel rate
+    |v_com|), and the same material loading/unloading cycle costs the same
+    energy per unit of contact travel. Charging only the rotational half is
+    not a conservative simplification — it is an inconsistency with a
+    measured consequence (2026-08-05): once the slope-relative contact frame
+    puts an upright top on its tip's rim, the Coulomb force at that rim is a
+    WHEEL drive with nothing at all opposing it, so the body accelerates
+    until slip reaches zero at v = a_c*|w3| — 3.6 m/s for a 4.3 mm facet at
+    8000 rpm, roughly 4x what the stadium can hold. With this term the
+    balance is real:
+
+        mu*N*s/sqrt(s^2 + (a_eff*w)^2) = c_roll*N   (drive == resistance)
+
+    which for a_eff ~ a_c gives an equilibrium travel speed
+    v = a_c*w*(1 - k/sqrt(1-k^2)), k = c_roll/mu. Measured: the SAME
+    c_roll ~ 0.085 that lands PagodaCalm's spin life on the owner-confirmed
+    ~77 s target also lands its travel speed near 800 mm/s at 8000 rpm,
+    which is the observed real-world scale for a wide flat bit. One
+    coefficient, two channels, no second dial.
+
+        F = -c_roll * N * v_com / sqrt(|v_com|^2 + V_ROLL_REG^2)
+
+    Constant-magnitude (independent of speed) above the regularizer, the
+    same shape as the rotational half, and DEFAULT-OFF at c_roll = 0."""
+    if c_roll <= 0.0 or N <= 0.0:
+        return np.array([0.0, 0.0])
+    vx, vy = rb.vel_of(state)
+    denom = math.sqrt(vx * vx + vy * vy
+                      + V_ROLL_REG_MM_S * V_ROLL_REG_MM_S)
+    k = -c_roll * N / denom
+    return np.array([k * vx, k * vy])
+
+
 def contact_slip_world(state, geom):
     """Slip velocity of the tip contact point over the ground, world frame,
     horizontal projection (the vertical component is cancelled by the ground
@@ -364,7 +415,10 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
     # traverse resistance acts about the BODY spin axis (the contact traces a
     # circle over the tip's own surface), so it is added after the rotation
     tau_body[2] += traverse_torque(q, rb.omega_of(state), geom, N, c_roll)
-    return tau_body, np.array([fx, fy])
+    # ...and its translational half opposes COM travel (the contact also
+    # sweeps across the FLOOR). Same c_roll, same N — see traverse_force.
+    f_roll = traverse_force(state, N, c_roll)
+    return tau_body, np.array([fx + f_roll[0], fy + f_roll[1]])
 
 
 def make_torque_force_fn(geom, mu, lam, g=G_MM_S2, a_patch_max=float("inf"),
@@ -405,6 +459,8 @@ def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
             KAPPA_TAU * KAPPA_TAU * s2 + aw * aw + lam * lam)
     omega_body = rb.omega_of(state)
     p += traverse_torque(q, omega_body, geom, N, c_roll) * omega_body[2]
+    f_roll = traverse_force(state, N, c_roll)
+    p += f_roll[0] * vx + f_roll[1] * vy
     return p
 
 
