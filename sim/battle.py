@@ -52,6 +52,15 @@ STREAM_INTERVAL_S = 1.0  # min wall-clock seconds between stream_path flushes
 # must NEVER be tuned or shipped off-default.
 K_TIP_COUPLE = 1.0
 
+# Rail severing hook (Phase P, 2026-08-06): multiplies the return-rail
+# mesh's SPIN reaction only (the tangential force side is untouched).
+# Exists so score_pocket.py's self-test can prove its energy criterion
+# detects an unpaid dash (translational KE appearing without the spin
+# drain that funds it) — same precedent as K_TIP_COUPLE above. Any value
+# != 1.0 breaks the mesh's dissipative-by-construction property, so this
+# must NEVER be tuned or shipped off-default.
+RAIL_SPIN_COUPLE = 1.0
+
 # Quake-event drain safety cap (Phase 3, 2026-07-13): max |spin| fraction
 # one quake event can drain, same convention as the existing
 # LOBE_SPIN_DRAIN_CAP/WALL_SCRUB_CAP per-event caps in params.py — kept as
@@ -1083,10 +1092,28 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
         # on its tip's rim accelerates until slip reaches zero at
         # v = a_c*|w|, several times what the stadium can hold.
         # 5.0 = tipcontact.V_ROLL_REG_MM_S (mm/s).
-        vc_mag2 = vcx * vcx + vcy * vcy
-        k_roll = -C_ROLL * N / math.sqrt(vc_mag2 + 25.0)
-        fx += k_roll * vcx
-        fy += k_roll * vcy
+        #
+        # C_ROLL_T (Phase P, 2026-08-06): the floor-side coefficient is now
+        # SPLIT from the tip-side one. Phase A's "one coefficient, two
+        # channels, no second dial" was parsimony, and it is measurably
+        # wrong: the tip-side sweep cycles the same small annulus of tip
+        # material at the spin rate (fast, hot — the calibrated 0.085 spin
+        # drain), while the floor-side sweep loads fresh floor material at
+        # the travel rate, whose hysteresis is the ordinary rolling
+        # resistance of hard plastic (~0.005). Charging translation at
+        # 0.085 is an 833 mm/s^2 brake that measurably kills every orbit:
+        # the flower excursion (1.42 -> 1.00, score_alignment crit 6), the
+        # ball tip's coast, the needle's wander, and the moat orbit — the
+        # 2026-08-06 pocket-park diagnosis. C_ROLL_T < 0 (the default)
+        # preserves the legacy single-coefficient behaviour exactly.
+        c_roll_t = _param(params, "C_ROLL_T", -1.0)
+        if c_roll_t < 0.0:
+            c_roll_t = C_ROLL
+        if c_roll_t > 0.0:
+            vc_mag2 = vcx * vcx + vcy * vcy
+            k_roll = -c_roll_t * N / math.sqrt(vc_mag2 + 25.0)
+            fx += k_roll * vcx
+            fy += k_roll * vcy
 
     omega_mag = rb.norm3_s(omega_body)
     coeff = -K_DRAG * b.k_drag_scale * b.I_spin * omega_mag
@@ -1440,6 +1467,25 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     # contact force; the dead-beat clamp below widens only when it is on, so
     # c_roll = 0 stays bit-identical to the pre-2026-08-05 model.
     c_roll_on = tip_consts[4] > 0.0
+
+    # Return-rail gear band (Phase P / roadmap 2c, 2026-08-06) — the toothed
+    # guide running around the inner face of the boundary wall, meshing with
+    # the perimeter gear teeth every bit carries. Mechanically a rack-and-
+    # pinion: engagement couples tangential COM velocity to spin through the
+    # no-slip mesh constraint g = v_t + rho*w3 (rho = bit gear pitch radius),
+    # relaxed by a tangential force F_t = -k*m*g (capped) whose exact spin
+    # reaction tau3 = F_t*rho makes the pair dissipative by construction
+    # (P = F_t*g <= 0) and converts spin into travel at the mesh — the real
+    # stadium's documented accelerate-on-contact behaviour, and the mechanism
+    # that keeps the outer band from being a park trap. RAIL_R_MM = 0.0 (the
+    # default) disables the whole block: default-off staging, bit-identical.
+    RAIL_R_MM = _param(params, "RAIL_R_MM", 0.0)
+    RAIL_GEAR_R_MM = _param(params, "RAIL_GEAR_R_MM", 5.0)
+    RAIL_K_MESH = _param(params, "RAIL_K_MESH", 40.0)
+    RAIL_FMAX_G = _param(params, "RAIL_FMAX_G", 3.0)
+    RAIL_RAMP_MM = _param(params, "RAIL_RAMP_MM", 2.0)
+    RAIL_ACC_CAP = RAIL_FMAX_G * _param(params, "G_MM_S2", 9806.65)
+    rail_on = RAIL_R_MM > 0.0 and RAIL_GEAR_R_MM > 0.0
     # Phase 1 (2026-08-05): constraint-derived normal force instead of the
     # quasi-static m*g*cos(slope) x contact_tilt_factor grip heuristic.
     LOAD_TRANSFER = bool(_param(params, "LOAD_TRANSFER", 0))
@@ -1818,6 +1864,48 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                         b.vy_drv += a_g * ey * dt_sub
                     b.vx_drv *= grv_decay
                     b.vy_drv *= grv_decay
+
+                # 2c-rail. return-rail gear band (see the RAIL_* hoist above):
+                #     grounded bodies whose gear perimeter reaches the rail
+                #     face engage the rack-and-pinion mesh. Applied with a
+                #     dead-beat cap on the constraint g = v_t + rho*w3 (the
+                #     explicit-Euler step may move g toward 0 but never
+                #     through it), so the step is dissipative at any tuned
+                #     RAIL_K_MESH, same convention as the tip-friction clamp
+                #     in 2b.
+                if rail_on and not b.airborne:
+                    r_rail = math.hypot(b.x, b.y)
+                    eng = ((r_rail - (RAIL_R_MM - RAIL_GEAR_R_MM))
+                           / max(RAIL_RAMP_MM, 1e-6))
+                    if eng > 0.0 and r_rail > 1e-9:
+                        if eng > 1.0:
+                            eng = 1.0
+                        tx_r, ty_r = -b.y / r_rail, b.x / r_rail
+                        v_t = ((b.vx_imp + b.vx_drv + b.vx_grv) * tx_r
+                               + (b.vy_imp + b.vy_drv + b.vy_grv) * ty_r)
+                        g_mesh = v_t + RAIL_GEAR_R_MM * b.spin
+                        acc = -RAIL_K_MESH * g_mesh * eng
+                        if acc > RAIL_ACC_CAP:
+                            acc = RAIL_ACC_CAP
+                        elif acc < -RAIL_ACC_CAP:
+                            acc = -RAIL_ACC_CAP
+                        dv_t = acc * dt_sub
+                        dw3 = (acc * b.mass * RAIL_GEAR_R_MM / b.I_spin
+                               * dt_sub * RAIL_SPIN_COUPLE)
+                        # dead-beat: |delta g| <= |g|
+                        dg = dv_t + RAIL_GEAR_R_MM * dw3
+                        if abs(dg) > abs(g_mesh) and abs(dg) > 1e-12:
+                            s_rail = abs(g_mesh) / abs(dg)
+                            dv_t *= s_rail
+                            dw3 *= s_rail
+                        b.vx_drv += dv_t * tx_r
+                        b.vy_drv += dv_t * ty_r
+                        # spin pays through the mesh reaction — the same
+                        # legacy scalar-spin mutation channel wall scrub and
+                        # spin-steal use; the pre-integration sync
+                        # (b.omega_body[2] = b.spin) pulls it into the
+                        # quaternion state next substep.
+                        b.spin += dw3
 
                 # 2d. all three channels -> position
                 b.x += (b.vx_imp + b.vx_drv + b.vx_grv) * dt_sub

@@ -7,7 +7,7 @@ than deleting them. The point is that a fresh session can read this one file
 and know what is true, what is next, and what has already been tried and
 failed.
 
-**Last edited:** 2026-08-05, after Phase 2 + the reference-stadium sizing pass.
+**Last edited:** 2026-08-06, after Phase P (pocket park diagnosed + broken, return rail built) — see §2.
 
 ---
 
@@ -36,11 +36,11 @@ doc in `docs/`, a handoff in `docs/handoffs/`, and an entry here.
 | **1 — spin-axis alignment + a real normal force** | **LANDED** 2026-08-05. Normal force rooted in the surface constraint. Alignment **falsified** (§7.1) and `contact_tilt_factor` retired. Launch attitude DOF added. | `score_alignment.py` 7/7 |
 | **2 — stadium as geometry, not a spring** | **LANDED** 2026-08-05, *first item only*. Exact constrained radial dynamics; boundary wall is a real surface; ring-out is emergent overshoot. The `g/2` containment ceiling **falsified** (§7.3). Zone sizing and the return rail deferred — see 2b/2c. | `score_stadium_geometry.py` 7/7 |
 | **2b — size the three zones** | **DERIVED, not landed.** Owner supplied reference dimensions 2026-08-05; §8 has the mapping and a measured candidate config. Cannot be validated behaviourally or made default until Phase P — see §8.4. | — |
-| **2c — the return rail** | **BLOCKED** on rail mechanics (§6.2). | — |
-| **P — the pocket park** *(new; see §2)* | **NOT STARTED.** Now the biggest single obstacle. | — |
-| **F — the flip** *(new; see §3)* | **NOT STARTED.** Five staged flags, one re-anchor job. Gates Phase 3 and 5. | — |
+| **2c — the return rail** | **LANDED** 2026-08-06. §6.2 answered by the same-day patent research pass (the rail genuinely ACCELERATES — toothed rack meshing the bits' perimeter gear teeth); built as the dissipative mesh constraint `g = v_t + rho*w3`, default-off (`RAIL_R_MM = 0`). Anchored at 8000 rpm; >8k blocked on §2's airborne-wall gap. | `score_pocket.py` crit 2 |
+| **P — the pocket park** | **LANDED** 2026-08-06 (diagnosis + first-stage fix). Mechanism measured: zero-slip rolling-cone whirl + the floor-side traverse brake overcharge. `C_ROLL_T` split (staged 0.005) + the rail break it: ball 0.83 → 0.00 parked-while-spinning, flat runs 14-19 m with owner-band lives, needle correctly anchors the centre. Residual (flower, >8k rail regime) moves to Phase 4 — see §2. | `score_pocket.py` 7/7 |
+| **F — the flip** *(see §3)* | **NOT STARTED.** Now seven staged values, one re-anchor job. Gates Phase 3 and 5. | — |
 | **3 — recoil from geometry** | **NOT STARTED**, blocked on F by design. | — |
-| **4 — vertical contact + the rattle** | **NOT STARTED.** Demoted in urgency by §7.3 — see §5.1. | — |
+| **4 — vertical contact + the rattle** | **PROMOTED — now the blocker (§2).** First deliverable is the airborne-wall interaction, then the rattle. | — |
 | **5 — calibration rig** | **NOT STARTED**, blocked on F. | — |
 | **X — measurement hygiene in `analyze.py`** | **NOT STARTED.** Independent of everything; cheap. | — |
 
@@ -56,80 +56,66 @@ same observables, so they are one re-anchor job (§3), not five.
 | `D_RIM_MM` | 0.0 | compliant-rim contact patch | 2026-08-05 |
 | `LOAD_TRANSFER` | 0 | constraint-derived normal force | 2026-08-05 |
 | `SURFACE_CONSTRAINT` | 0 | exact constrained radial dynamics | 2026-08-05 |
+| `C_ROLL_T` | −1.0 (= legacy `C_ROLL`) | SPLIT floor-side traverse coefficient; staged value 0.005 | 2026-08-06 |
+| `RAIL_R_MM` | 0.0 | the return-rail gear band at the boundary wall; candidate 170.0 | 2026-08-06 |
 
 Plus one value change that rides with them: `K_DRAG_RESID` 6.0e-4 → the
-analytic 7.07e-5, valid only once `C_ROLL > 0` carries the decay.
+analytic 7.07e-5, valid only once `C_ROLL > 0` carries the decay. The gate
+configs also raise `WALL_RIM_SLOPE` 6.0 → 12.0 with the rail on (banked
+containment for the 8000 rpm mesh speed — §8.4 note).
 
 ---
 
-## 2. THE BLOCKER — the pocket park (Phase P)
+## 2. THE BLOCKER — the airborne-wall gap (Phase 4, first deliverable)
 
-**Measured, all five flags on, canonical rip at 8000 rpm:** needle and ball
-travel **0.1 m in 60 s**, with peak speed stuck at the 446 mm/s launch value.
-They never accelerate at all. The flat bit runs 12.8 m in the same stadium.
+**Phase P landed 2026-08-06** (`score_pocket.py` 7/7; handoff
+`2026-08-06-phase-p-pocket-park-and-rail.md`). The measured mechanism, which
+replaces every prior framing of the pocket park:
 
-This is the bistability first seen in
-`handoffs/2026-08-05-slope-contact-frame-measurements.md` §3 and again in
-Phase 1 §5: near the centre the top settles to ~20° of lean, the lean azimuth
-precesses, the drive direction rotates with it, and net travel averages to
-nothing. Out on the dish the gyroscope holds it upright and it drives without
-limit. The settled pocket lean matches `0.57*atan(r_flat/com_h)` = 21.3°.
+* **The park state is a zero-slip rolling cone** (Euler-disk family). Slip
+  collapses to 2-3 mm/s while spin is still thousands of rpm; the lean
+  azimuth whirls at a rate ∝ spin (confirmed via its aliasing signature);
+  every Coulomb term is silent at rolling; the drive whirls with the cone
+  and nets zero. This is real, persistent physics — not an integration
+  artefact (framing 1 refuted as stated), and not a lean-equilibrium bug
+  (framing 2 refuted: ball parks at 2.5°, needle at 1°; only flat holds its
+  correct 20.9° rim lean). Framing 3 was right in spirit: the state is a
+  genuine attractor and something external must break it.
+* **The floor-side traverse brake was the other half**: charging translation
+  at the tip-side 0.085 = an 833 mm/s² Coulomb brake killing every orbit in
+  ~0.5 s. Split off as `C_ROLL_T` (staged 0.005).
+* **In the reference stadium the park spot is the outer-band trough**
+  (r≈167.5) — exactly where the real stadium's rail lives. The rail (2c,
+  built same day) breaks it: ball 0.83 → 0.00 parked-while-spinning frames,
+  27 m rail ride, honest sleep_out at 22.4 s. The centre-pocket park for
+  needle/ball is CORRECT stamina behaviour and stays.
 
-**Why it is now the top item.** Every other route out of it has been closed:
+**What blocks everything now: airborne bodies ignore the wall.** Traced
+frame-by-frame: a fast body comes off the wall-band crest, the surface drops
+away, `z` jumps to +130 mm, and it crosses `R_OUT` ballistically — the
+out-of-bounds check is height-agnostic and the wall surface does not exist
+mid-flight. Consequences, all measured 2026-08-06:
 
-* it is not a wall problem — Phase 2 gave the stadium a real boundary and
-  changed this by nothing;
-* it is not an alignment problem — §7.1;
-* it is not a stadium-size problem — a bigger arena measured *worse*
-  (§7.4);
-* it is not a tip-geometry measurement problem — the audit is done
-  (`slope-contact-frame-measurements.md` §5) and `tip_r_flat_mm` is right to
-  within 9%.
+* every rail dash above ~8000 rpm ejects ballistically (the mesh speed
+  exceeds banked containment — a real wall would catch it);
+* the quake-hop/rattle experiment cannot run in the reference stadium
+  (every hop near the band flies out);
+* any future energetic mechanism (vkicks, wall-adjacent collisions) hits
+  the same ceiling.
 
-**What it plausibly is, unverified:** the drive direction is set by the lean
-azimuth, and the lean azimuth precesses at a rate the *drive itself* does not
-track. A physically-grounded fix has to make the contact point's azimuth
-follow something that stays coherent over an orbit. Candidate framings, none
-yet tested:
+**Phase 4's first deliverable is therefore airborne-vs-wall interaction**: a
+ballistic body inside `R_OUT` whose arc intersects the wall band strikes it;
+ring-out requires actually clearing the wall's height. After that, the
+rattle — which remains the candidate mechanism for the flower (§6.3, §7).
 
-1. The precession is real, and the missing piece is that a precessing
-   contact should trace a small circle whose *centre* drifts — i.e. the
-   averaged force is not zero, it is second-order and currently being
-   integrated away by the substep structure.
-2. `LEAN_TOPPLE_RAD` / the settled-lean equilibrium is wrong at low speed and
-   the top should not reach 20° in the pocket at all.
-3. The pocket is genuinely a stable attractor in reality too, and what is
-   missing is the *rattle* (Phase 4) breaking it — in which case Phase 4
-   moves ahead of this.
-
-**Three more things measured 2026-08-05 while sizing the reference stadium
-(§8), all of which tighten the diagnosis:**
-
-* **It is independent of stadium geometry.** Needle and ball travel *exactly*
-  0.07 m whether the zone outside the ridge sits level with the crest or 24 mm
-  below it. They never reach the geometry, so no amount of shaping can touch
-  them.
-* **It is independent of the launch.** Tripling the rip speed (300 → 900 mm/s)
-  moves needle from 0.13 m to 0.31 m. It is a genuine attractor, not a
-  question of putting in enough energy.
-* **It is erratic in rpm for the one tip that does escape.** In the same
-  stadium the flat bit runs 9.9 m at 8000 rpm but only 1.8 m at 14000 and
-  1.7 m at 20000. Whether a top falls into the basin is close to a coin flip
-  with respect to spin — which is the sharpest statement of the problem so
-  far, and is not behaviour any real top has.
-
-**Gate shape when it is attempted:** needle and ball must travel a
-non-trivial multiple of their launch-radius over their life in the shipping
-stadium; the archetype ordering (flat > ball > needle in path length, needle >
-ball > flat in spin life) must survive; and path length must vary
-*monotonically* with rpm rather than jumping around. All three are ratios or
-orderings, so all three are gateable without absolute calibration.
-
----
+**Gate shape when attempted:** ring-out-while-airborne only above wall
+height (closed-form clearance bench); a rail dash at 14k/20k rpm stays in or
+exits through honest, explainable channels; the quake bit's stadium
+behaviour becomes testable; existing airtime/wall gates stay green.
 
 ## 3. Phase F — the flip
 
-The five flags above plus `K_DRAG_RESID` turned on together, once.
+The seven staged values above (five 2026-08-05 flags + `C_ROLL_T` + `RAIL_R_MM`) plus `K_DRAG_RESID`, turned on together, once.
 
 **Sized in Phase 1 §6** against the full suite (with `LOAD_TRANSFER` alone;
 the other flags change the same observables so the set is not additive):
@@ -143,16 +129,11 @@ four root re-anchors plus three umbrella cascades.
 | `score_quake.py` | 4 | the quake drain's expected payment shifts with N. |
 | `score_airtime.py` 7, `score_box_stadium.py` 5, `score_quake.py` 6 | umbrellas | pure cascade. |
 
-**Do not flip before Phase P.** Re-anchoring the gates against a model where
-two of three tip archetypes never move would bake the pocket park into the
-acceptance criteria — precisely the mistake
-`handoffs/2026-08-05-phase-a-landed-and-next-steps.md` warns about ("its
-input is currently collapsed, so any fit made now is fitted to the bug").
-
-Phase 2 did change one thing about this decision: the blocker named in Phase
-1 §6 was "a flat bit rings out in 1.8 s, and that is a drive-ceiling problem
-rather than a stadium-size one." That is no longer true. With a wall band the
-flat bit runs 19.5 s and dies of spin. The remaining blocker is Phase P alone.
+**Do not flip before Phase 4's airborne-wall deliverable.** Phase P cleared
+the old blocker (two of three archetypes never moving); the remaining one is
+§2's gap — re-anchoring against a model where every fast body can fly over
+the boundary would bake that artefact into the acceptance criteria. The rail
+also only has its 8000 rpm anchor until then.
 
 ---
 
@@ -189,12 +170,12 @@ height-agnostic. The spinning-coin rattle has never been built.
 an impulse fall out instead of being a separate term, and the rattle becomes
 emergent.
 
-**Priority changed by Phase 2.** Phase 1 §4 argued the rattle was *needed* to
-lower the drive's effective contact offset `a_c`, because no stadium could
-contain `a_c*omega`. §7.3 removed that argument — the stadium can. So the
-rattle is now wanted because the owner observed it, not because the physics is
-stuck without it. It may still leapfrog Phase 3 if §2's third framing (the
-rattle is what breaks the pocket park) turns out to be right.
+**Priority changed again by Phase P (2026-08-06): this phase is now the
+blocker**, and its first deliverable is the airborne-wall interaction (§2),
+BEFORE the rattle — the rail's full rpm range, the quake bit's stadium
+behaviour, and the flower all queue behind that gap. The rattle then follows
+as the flower's remaining candidate mechanism (drive-direction
+intermittency) and as the anti-flush mechanism for flat regions.
 
 **Evidence needed:** do tops visibly leave the ground, and roughly how
 high/long? Does the rattle read as buzz-in-place or as travel?
@@ -238,10 +219,14 @@ calibration rig; ratios don't.
    sit lower?** Measured, that single bit swings the flat bit's path length
    from 1.3 m to 9.9 m (§8.3). Depth turned out *not* to matter (§8.2), so it
    is no longer being asked for.
-2. **The return rail** (unblocks 2c). Does a top come off the rail *faster*
-   than it went on, or just pointed differently? Yes/no picks the model.
-   (The reference photo shows the ridge is toothed on its inner face, so the
-   rail and the ridge appear to be the same structure — worth confirming.)
+2. ~~**The return rail**~~ — **ANSWERED 2026-08-06** by the patent/
+   terminology research pass (`arc_designer/docs`, same day): the rail is a
+   toothed rack on the wall's inner face, every bit carries perimeter gear
+   teeth, and their meshing genuinely ACCELERATES the top (spin converted to
+   travel, rack-and-pinion). Built same day (roadmap 2c, `score_pocket.py`).
+   One follow-up worth a yes/no: is the effective gear radius ~5 mm
+   (`RAIL_GEAR_R_MM`'s current value), i.e. does a dash at 8000 rpm reach
+   roughly 4 m/s, or is the real mesh slower?
 3. **The rattle** (§5.1, and possibly §2). Does a flat bit visibly rattle
    while it runs — buzz-in-place, or travel? Do tops visibly leave the ground?
 4. **Floor friction** (§5.2, and it bears on whether §2's drive ceiling is
@@ -308,7 +293,29 @@ steeper, wider dish accelerates the top harder than the wall absorbs. Zone
 sizing has interior optima; it is not a "make it bigger" knob. This is why
 2b waits for real dimensions instead of being guessed at.
 
-### 7.5 Three things already ruled out for the drive ceiling
+### 7.5 The pocket-park whirl is NOT an integration artefact, and cone
+damping CANNOT come from hysteresis bookkeeping (2026-08-06)
+
+The park state is a genuine zero-slip rolling cone — real, persistent
+physics (real Euler disks whirl for tens of seconds). Two attempted fixes
+are dead:
+
+* **Locus-sweep traverse force** (charging the floor-side hysteresis on the
+  contact-location velocity `v_com + d/dt r_c` instead of `v_com`): measured
+  strictly worse (erratic mid-rpm ring-outs); at force-only it adds nothing
+  over the plain coefficient split.
+* **Rayleigh cone-damping torques** (floor-side `−c·N·n×(Mᵀu)` and a
+  tip-side full-sweep `traverse_torque` generalization): the generalized
+  force amplifies transverse torque by the contact Jacobian
+  (`~1/sin(rel lean)`, unbounded near upright) beyond what bounded contact
+  traction can exert — destabilizes low-rpm flat into instant ring-outs
+  even with the Jacobian capped at its flush-angle value.
+
+What actually breaks the whirl where it matters is the rail (outer band);
+the centre-pocket whirl is correct stamina behaviour. Gated:
+`score_pocket.py`.
+
+### 7.6 Three things already ruled out for the drive ceiling
 
 From `handoffs/2026-08-05-slope-contact-frame-measurements.md` §4, kept here
 so they are not retried:
@@ -398,8 +405,11 @@ across 8000 / 14000 / 20000 rpm. Two of three archetypes are inert and the
 third is erratic, so there is no behavioural signal to size against. Changing
 the defaults would also re-anchor several gates against exactly that.
 
-**Sequence: fix Phase P, then adopt this sizing, then flip (§3).** The sizing
-is ready and waiting on P, not on more measurement.
+**Sequence (amended 2026-08-06): Phase 4's airborne-wall deliverable, then
+adopt this sizing (with `WALL_RIM_SLOPE` revisited — the Phase P gate runs
+this stadium at 12.0, not 6.0, because the rail's 8000 rpm mesh speed needs
+the banked-turn ceiling `sqrt(12*g*r)` = 4.5 m/s; a real wall collision may
+be the better answer than steeper banking), then flip (§3).**
 
 ---
 
@@ -419,6 +429,10 @@ is ready and waiting on P, not on more measurement.
 * **The flower is an acceptance measure, not a metaphor.** An attack bit
   should trace a triquetra. `telemetry.rosette()` reports it; excursion ≥ 1.25
   with 2-5 petals is the bar.
+* **The centre-pocket park for needle/ball is correct stamina behaviour**
+  (owner: "ball and needle would be fine"; `score_pocket.py` crit 4 gates the
+  needle as an anchor, not a wanderer). Do not "fix" it. The outer-band park
+  was the bug, and the rail is its mechanism-level answer.
 * **Every staged mechanism is default-off and bit-identical at defaults.**
   Any new one should be too — it is what has let 19 gates stay green through
   five landings of genuinely new physics.

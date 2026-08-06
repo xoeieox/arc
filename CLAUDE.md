@@ -909,6 +909,50 @@ first (`numpy`, `trimesh`, `matplotlib`).
    3.313 over 22 apoapses, the full in-plane force budget flattens it to
    1.000.
 
+   Phase P — pocket park diagnosed and broken + the return rail — LANDED
+   2026-08-06 (7/7 PASS + 2 self-tests, `sim/score_pocket.py`). **A fresh
+   session should read `docs/physics-roadmap.md` (amended in place) then
+   `docs/handoffs/2026-08-06-phase-p-pocket-park-and-rail.md`.** The
+   roadmap's Phase P blocker measured to its mechanism: the park state is a
+   ZERO-SLIP ROLLING CONE (Euler-disk family — slip collapses to 2-3 mm/s at
+   thousands of rpm, the lean azimuth whirls at a rate ∝ spin, every Coulomb
+   term silent at rolling, the drive whirls with the cone and nets zero —
+   real persistent physics, NOT an integration artefact), finished off by
+   the floor-side traverse brake charging translation at the tip-side
+   coefficient (0.085 → an 833 mm/s² Coulomb brake killing every orbit in
+   ~0.5 s). Two mechanisms landed, both default-off in the staged-flag
+   ledger: `C_ROLL_T` (params.py, −1.0 = legacy-exact; staged 0.005 —
+   ordinary hard-plastic rolling resistance; tipcontact.py mirrored, all 12
+   tipcontact criteria + parity green) and the RETURN RAIL (roadmap 2c,
+   unblocked the same day by the `arc_designer/docs` patent/terminology
+   research pass which answered §6.2: the rail is a toothed rack meshing
+   perimeter gear teeth every bit carries, and it genuinely ACCELERATES).
+   Rail model: rack-and-pinion no-slip constraint `g = v_t + rho*w3` relaxed
+   by a capped tangential force with exact spin reaction `tau3 = F_t*rho` —
+   dissipative by construction, dead-beat capped, engagement ramped;
+   `RAIL_R_MM = 0` (default) = bit-identical off; `battle.RAIL_SPIN_COUPLE`
+   is the self-test severing hook (K_TIP_COUPLE precedent). Measured at 8000
+   rpm in the reference stadium (WALL_RIM_SLOPE 12): ball goes from
+   0.83 parked-while-spinning to a 27 m rail ride dying honest sleep_out at
+   22.4 s with zero parked frames; flat 19 m / topple 20.5 s; needle
+   bit-identical rail on/off (never reaches the band) and correctly ANCHORS
+   the centre — the centre-pocket park is real stamina behaviour, do not
+   "fix" it. With `C_ROLL_T` alone (no rail) the flat's rpm response is
+   monotone-then-plateau (1.6/14.8 m at 3k/8k, gated ≥3x). Falsified and
+   graveyarded (roadmap §7.5): locus-sweep traverse force, and Rayleigh
+   cone-damping torques (the generalized force amplifies transverse torque
+   by the unbounded contact Jacobian — destabilizes low-rpm flat even
+   capped). THE NEW BLOCKER, measured and traced: AIRBORNE BODIES IGNORE THE
+   WALL — a fast body off the wall-band crest goes ballistic (z ≈ +130 mm)
+   and crosses R_OUT mid-air where out-of-bounds is height-agnostic; this
+   ejects every rail dash above ~8000 rpm, made the quake-hop/rattle
+   experiment untestable in the reference stadium, and caps any energetic
+   mechanism. Phase 4 is promoted to the blocker with airborne-vs-wall
+   interaction as its FIRST deliverable, before the rattle. Gate:
+   `docs/pocket-acceptance-criteria.md`. Deliberately not done: tuning-panel
+   exposure of `C_ROLL_T`/`RAIL_*` (curated catalog, separately gated —
+   cheap follow-up).
+
    **The living roadmap for this initiative is `docs/physics-roadmap.md`** —
    current state, the next blocker, the staged-flag ledger, outstanding
    owner-evidence requests, and a falsification graveyard of beliefs already
@@ -1021,6 +1065,11 @@ sim/
                        #  tilt-sweep/drilling/precession physics + energy ledger,
                        #  + 4 severed-mechanism self-tests — gates tipcontact.py
                        #  standalone, no game code touched)
+  score_pocket.py      # Phase P gate (7 criteria + unpaid-dash/centre-rail
+                       #  self-tests: C_ROLL_T split no-op edges, rail mesh
+                       #  physics vs the g = v_t + rho*w3 constraint,
+                       #  park-break, needle anchor/rail locality, archetype
+                       #  ordering, rpm response; umbrellas score_tipcontact)
   score_airtime.py     # vertical DOF (airtime) gate (7 criteria + ballistic-
                        #  consistency/continuity/energy-injection self-tests;
                        #  umbrellas score.py/collision/wall/stadium/solo)

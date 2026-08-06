@@ -324,6 +324,19 @@ def traverse_force(state, N, c_roll):
     """Translational half of traverse (rolling) resistance, world frame
     [g*mm/s^2]. Returns (Fx, Fy).
 
+    COEFFICIENT SPLIT (Phase P, 2026-08-06): callers may pass a DIFFERENT
+    (smaller) coefficient here than traverse_torque's — see
+    tip_torque_force's c_roll_t argument. The module docstring's original
+    "one coefficient, two channels, no second dial" was parsimony, and it
+    is measurably wrong: the tip-side sweep cycles the same small annulus
+    of tip material at the spin rate (the calibrated 0.085 spin drain),
+    while the floor-side sweep loads fresh floor material at the travel
+    rate — ordinary rolling resistance of hard plastic on hard plastic,
+    ~0.005. Charging translation at 0.085 is an 833 mm/s^2 Coulomb brake
+    that measurably kills every orbit (flower excursion 1.42 -> 1.00, ball
+    coast, needle wander, moat orbit — the 2026-08-06 pocket-park
+    diagnosis).
+
     traverse_torque above charges hysteresis for the contact sweeping around
     the TIP's own contact circle (travel rate |w3|*a_c). The contact ALSO
     sweeps across the FLOOR whenever the body translates (travel rate
@@ -375,12 +388,18 @@ def contact_slip_world(state, geom):
 
 def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
                      a_patch_max=float("inf"), c_roll=0.0,
-                     d_rim=0.0):
+                     d_rim=0.0, c_roll_t=None):
     """Total contact torque (BODY frame, about the COM) and horizontal force
     (world frame, [Fx, Fy]) — the rigidbody.py torque_force_fn payload.
     Terms: normal pivot torque, sliding Coulomb friction (force AND torque),
     drilling friction, and (opt-in, c_roll>0) traverse resistance. All
-    derived from (geom, mu, lam, g, c_roll); no tuned gains."""
+    derived from (geom, mu, lam, g, c_roll); no tuned gains.
+
+    c_roll_t (Phase P, 2026-08-06) is the SPLIT floor-side traverse
+    coefficient fed to traverse_force; None (the default) preserves the
+    legacy single-coefficient behaviour (c_roll_t = c_roll) exactly."""
+    if c_roll_t is None:
+        c_roll_t = c_roll
     q = rb.q_of(state)
     R = rb.quat_to_rotmatrix(q)
     omega_world = R @ rb.omega_of(state)
@@ -416,24 +435,24 @@ def tip_torque_force(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
     # circle over the tip's own surface), so it is added after the rotation
     tau_body[2] += traverse_torque(q, rb.omega_of(state), geom, N, c_roll)
     # ...and its translational half opposes COM travel (the contact also
-    # sweeps across the FLOOR). Same c_roll, same N — see traverse_force.
-    f_roll = traverse_force(state, N, c_roll)
+    # sweeps across the FLOOR). Split coefficient — see traverse_force.
+    f_roll = traverse_force(state, N, c_roll_t)
     return tau_body, np.array([fx + f_roll[0], fy + f_roll[1]])
 
 
 def make_torque_force_fn(geom, mu, lam, g=G_MM_S2, a_patch_max=float("inf"),
-                         c_roll=0.0, d_rim=0.0):
+                         c_roll=0.0, d_rim=0.0, c_roll_t=None):
     """Closure with rigidbody.py's exact torque_force_fn signature, for
     rigidbody.rk4_step / integrate_step."""
     def torque_force_fn(state, I_diag, mass):
         return tip_torque_force(state, I_diag, mass, geom, mu, lam, g,
-                                a_patch_max, c_roll, d_rim)
+                                a_patch_max, c_roll, d_rim, c_roll_t)
     return torque_force_fn
 
 
 def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
                       a_patch_max=float("inf"), c_roll=0.0,
-                     d_rim=0.0):
+                     d_rim=0.0, c_roll_t=None):
     """Instantaneous power dissipated by friction (<= 0 always): sliding
     F . v_slip plus drilling tau_z * omega_z plus traverse resistance
     tau_roll * omega_3. Exported so the gate's energy
@@ -459,7 +478,7 @@ def dissipation_power(state, I_diag, mass, geom, mu, lam, g=G_MM_S2,
             KAPPA_TAU * KAPPA_TAU * s2 + aw * aw + lam * lam)
     omega_body = rb.omega_of(state)
     p += traverse_torque(q, omega_body, geom, N, c_roll) * omega_body[2]
-    f_roll = traverse_force(state, N, c_roll)
+    f_roll = traverse_force(state, N, c_roll if c_roll_t is None else c_roll_t)
     p += f_roll[0] * vx + f_roll[1] * vy
     return p
 

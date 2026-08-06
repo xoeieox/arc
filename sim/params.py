@@ -135,6 +135,24 @@ C_ROLL = 0.0                 # traverse (rolling/hysteresis) resistance,
                              # choice load-bearing. UNCALIBRATED starting
                              # value — same convention as K_VKICK/K_QUAKE_*;
                              # Phase C (video / SwitchPro) pins it.
+C_ROLL_T = -1.0              # FLOOR-side traverse coefficient (translational
+                             # half, tipcontact.traverse_force / battle.py's
+                             # port). Negative (the default) = legacy single-
+                             # coefficient behaviour: the floor side charges
+                             # C_ROLL, exactly as before — bit-identical. The
+                             # split exists because the two sweeps are NOT the
+                             # same physics (Phase P diagnosis, 2026-08-06):
+                             # the tip-side sweep cycles the same small
+                             # annulus of tip material at the SPIN rate (the
+                             # calibrated 0.085 spin drain), while the floor-
+                             # side sweep loads fresh floor material at the
+                             # TRAVEL rate — ordinary hard-plastic rolling
+                             # resistance, ~0.005. Charging translation at
+                             # 0.085 is an 833 mm/s^2 Coulomb brake that
+                             # measurably kills every orbit: the flower
+                             # excursion, the ball tip's coast, the needle's
+                             # wander, and the outer-band orbit. Staged value
+                             # for the combined flip: 0.005.
 D_RIM_MM = 0.0               # compliant-rim elastic indentation depth, mm —
                              # tipcontact.patch_radius's d_rim branch. 0.0 is
                              # the rigid facet: past THETA_FLUSH (1.72 deg)
@@ -289,6 +307,23 @@ K_WALL = 30.0              # wall-zone restoring accel (mm/s^2 per mm past
 R_OUT_MM = 180.0           # arena boundary: center crossing = ring-out (Unit
                            # 3). 20mm flat catch strip past R_BOWL (was a
                            # 30mm sloped ledge, 80->110)
+
+# Return-rail gear band (Phase P / roadmap 2c, 2026-08-06): a toothed guide
+# around the inner face of the boundary wall meshing with the perimeter gear
+# teeth every bit carries (evidence: the 2026-08-06 patent/terminology
+# research pass — the rail genuinely ACCELERATES, converting spin into
+# tangential travel rack-and-pinion style, it does not merely redirect).
+# Modeled as the no-slip mesh constraint g = v_t + rho*w3 relaxed by a capped
+# tangential force whose exact spin reaction makes the pair dissipative by
+# construction (see battle.py's 2c-rail step). DEFAULT-OFF: RAIL_R_MM = 0.0
+# disables the whole mechanism, bit-identical — staged like the five
+# 2026-08-05 flags. Candidate reference-stadium value: 170.0 (the wall face
+# just outside the outer-band trough where tops otherwise park).
+RAIL_R_MM = 0.0            # rail face radius (mm); 0.0 = no rail
+RAIL_GEAR_R_MM = 5.0       # bit gear pitch radius (mm) — the pinion
+RAIL_K_MESH = 40.0         # mesh-constraint relaxation rate (1/s)
+RAIL_FMAX_G = 3.0          # tangential mesh-force cap, units of body weight
+RAIL_RAMP_MM = 2.0         # engagement ramp width (mm), avoids on/off chatter
 
 # Stadium shape (battle.py only; solo/preview modes only — see arc_pipeline.py).
 # "bowl" (default) is the circular dish above. "box" is a flat rectangular
