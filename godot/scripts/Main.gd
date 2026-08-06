@@ -66,10 +66,10 @@ var _deferred_match: bool = false    # lock-in pressed while a preview ran
 var setup: Dictionary = {
 	"P1": {"path": "", "loaded": false, "angle_deg": 180.0, "aim_deg": 0.0,
 			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0,
-			"pos_x": NAN, "pos_y": NAN},
+			"tilt_deg": 0.0, "pos_x": NAN, "pos_y": NAN},
 	"P2": {"path": "", "loaded": false, "angle_deg": 0.0, "aim_deg": 180.0,
 			"power": 140.0, "spin_rpm": 8000.0, "spin_dir": 1.0,
-			"pos_x": NAN, "pos_y": NAN},
+			"tilt_deg": 0.0, "pos_x": NAN, "pos_y": NAN},
 }
 
 # drag-to-place state
@@ -475,6 +475,14 @@ func _build_setup_panel() -> void:
 	_setup_widgets["aim"] = _add_slider(box, "Aim (deg)", -180.0, 180.0, 1.0)
 	_setup_widgets["power"] = _add_slider(box, "Power (mm/s)", 60.0, 300.0, 5.0)
 	_setup_widgets["rpm"] = _add_slider(box, "Spin (RPM)", 0.0, 20000.0, 100.0)
+	# Launch tilt: how far off vertical the top leaves the launcher. Until
+	# 2026-08-05 every top launched perfectly upright — the sim had no launch
+	# attitude DOF at all. The sim contract takes tilt magnitude AND azimuth
+	# (lean_deg / lean_az_deg); this slider exposes the magnitude and ties the
+	# azimuth to the aim direction, i.e. the top tips the way it is thrown,
+	# which is what a rip does. Aim the two independently by writing the
+	# launch entry directly (see sim/arc_pipeline.py's request schema).
+	_setup_widgets["tilt"] = _add_slider(box, "Launch tilt (deg)", 0.0, 20.0, 0.5)
 
 	var dir_check := CheckButton.new()
 	# Unchecked (default, spin_dir=+1.0) is already right/CW spin, matching
@@ -743,6 +751,7 @@ func _refresh_setup_ui() -> void:
 	_setup_widgets["aim"].set_value_no_signal(s["aim_deg"])
 	_setup_widgets["power"].set_value_no_signal(s["power"])
 	_setup_widgets["rpm"].set_value_no_signal(s["spin_rpm"])
+	_setup_widgets["tilt"].set_value_no_signal(s["tilt_deg"])
 	_setup_widgets["dir"].set_pressed_no_signal(s["spin_dir"] < 0)
 	_setup_widgets["box_shape"].visible = solo_mode
 	_setup_widgets["box_shape"].set_pressed_no_signal(solo_arena_shape == "box")
@@ -767,6 +776,7 @@ func _on_setup_changed() -> void:
 	s["aim_deg"] = _setup_widgets["aim"].value
 	s["power"] = _setup_widgets["power"].value
 	s["spin_rpm"] = _setup_widgets["rpm"].value
+	s["tilt_deg"] = _setup_widgets["tilt"].value
 	s["spin_dir"] = -1.0 if _setup_widgets["dir"].button_pressed else 1.0
 	_mark_preview_dirty()
 
@@ -821,6 +831,7 @@ func _launch_dict(player: String) -> Dictionary:
 		"x": pos.x, "y": pos.y,
 		"aim_deg": s["aim_deg"], "power_mm_s": s["power"],
 		"spin_rpm": s["spin_rpm"], "spin_dir": s["spin_dir"],
+		"lean_deg": s["tilt_deg"], "lean_az_deg": s["aim_deg"],
 	}
 
 ## Fire the (silent, non-modal) live preview for the current setup player.
@@ -1018,6 +1029,7 @@ func _apply_cpu_spec(spec: Dictionary) -> bool:
 	s["power"] = float(launch.get("power_mm_s", 140.0))
 	s["spin_rpm"] = float(launch.get("spin_rpm", 3000.0))
 	s["spin_dir"] = float(launch.get("spin_dir", 1.0))
+	s["tilt_deg"] = float(launch.get("lean_deg", 0.0))
 	cpu_ready = true
 	_spawn_ghost("P2")
 	return true
@@ -1067,9 +1079,12 @@ func _update_ghosts(delta: float) -> void:
 			continue
 		var s: Dictionary = setup[p]
 		var pos := _launch_pos(p)
+		# the ghost stands at its launch attitude, so a tilted rip is visible
+		# before it is fired (matches the lean_deg/lean_az_deg the request sends)
 		body.pose(pos.x, pos.y, 0.0,
-				_ghost_rot * s["spin_dir"], 0.0, 0.0, true, delta,
-				Callable(Arena, "bowl_height"))
+				_ghost_rot * s["spin_dir"],
+				deg_to_rad(s["tilt_deg"]), deg_to_rad(s["aim_deg"]),
+				true, delta, Callable(Arena, "bowl_height"))
 
 # ======================================================================
 # Drag-to-place: grab the active player's top and move it anywhere in-bounds

@@ -781,6 +781,59 @@ first (`numpy`, `trimesh`, `matplotlib`).
    physics stop firing across the whole apron — plumbing for the enlarged
    stadium, whose geometry is deliberately NOT changed yet.
 
+   Phase 1 of the roadmap that followed (normal force + spin-axis alignment)
+   LANDED 2026-08-05 (7/7 PASS + 3 self-tests, `sim/score_alignment.py`).
+   **A fresh session should read
+   `docs/handoffs/2026-08-05-phase-1-normal-force-and-alignment.md` FIRST** —
+   it falsifies two claims made just above and replaces them with measured
+   mechanisms. What landed: the contact normal force is now derived from the
+   SURFACE CONSTRAINT rather than assumed quasi-static
+   (`battle.surface_load_factor` + `dish_curvature`). A grounded COM is slaved
+   to `dish_height(r)`, so `N = m*(a.n_hat + g*n_z)`; substituting the
+   constraint, the in-plane radial acceleration CANCELS EXACTLY, leaving
+   `load = 1 + (z''*rdot^2 + z'*v_phi^2/r)/g` — a function of position and
+   velocity only, which is what makes it well-posed rather than circular (N
+   feeds friction; if it depended on friction every substep would need an
+   implicit solve). Load factor measures up to 2.84 on a fast orbit, <=1.21
+   everywhere in the shipping stadium. Also landed: the LAUNCH ATTITUDE DOF
+   (`lean_deg`/`lean_az_deg` on any launch entry — before this `Body` seeded
+   `q = identity` unconditionally and every top launched perfectly upright,
+   the single most behaviour-defining launch DOF simply absent); passed
+   through verbatim by match.py/arc_pipeline.py, exposed in Godot as a
+   "Launch tilt (deg)" slider with the setup ghost standing at its launch
+   attitude. **Two falsifications, both gated:** (1) `K_SURF_TILT = 0.95`
+   asserted the spin axis tracks 0.95x the local surface tilt; measured on a
+   constant-slope cone bench the real ratio is `theta/beta ~ h*N/(I3*w*
+   Omega_orbit)` = **0.0194 at 8000 rpm**, i.e. the assertion overstates it
+   **49x**, and it HALVES for every doubling of spin (measured 2.15, 2.06).
+   Load transfer moves it 25% where ~6000% would be needed. A top at battle
+   rpm on a bank genuinely stays world-vertical — correct physics, so
+   `contact_tilt_factor` is retired rather than retuned. (A clean bonus check
+   kept as crit3: settled lean is EXACTLY proportional to N — lean(LT=1)/
+   lean(LT=0) = 1.238-1.253 against a load factor of 1.2000.) (2) The flower
+   is NOT blocked on alignment. With the in-plane force budget cleared the
+   dish ALREADY draws a 2.32-petal rosette at excursion 1.42, and the petal
+   count is the apsidal ratio its own potential predicts,
+   `sqrt(3 + BOWL_PROFILE_EXP)` = 2.35, invariant to the launch (the launch
+   sets the excursion, the dish sets the petals). What erases it is the
+   IN-PLANE FORCE BUDGET: traverse resistance at `C_ROLL = 0.085` is a
+   Coulomb brake of 833 mm/s^2 — 61% of the dish's entire restoring
+   acceleration at mid-radius — and alone collapses excursion 1.209 -> 1.000;
+   the rim wheel drive (mu*N ~ 1300-2000 mm/s^2) then pumps the orbit
+   monotonically to the boundary. The predecessor's "18 stadium geometries
+   never exceed 1.04" was measuring the drive, not the dish. Corollary worth
+   having before Phase 2 resizes anything: the drive ceiling `a_c*omega` =
+   3.64 m/s at 8000 rpm needs a 1.9 m stadium to contain, so it is a
+   drive-model problem (rattle / mu / sustained direction), not a stadium-size
+   one. Everything ships DEFAULT-OFF (`LOAD_TRANSFER = 0`, byte-identical at
+   defaults), same staging as `SLOPE_CONTACT_FRAME`/`C_ROLL`/`D_RIM_MM`; the
+   flip was measured against the full suite and costs four root re-anchors
+   (`score_stadium` crit3 — which gates the deliberately-retired K_SURF_TILT
+   and must be REPLACED, not retuned; `score_wall` crit6; `score_drive` crit7;
+   `score_quake` crit4) plus three umbrella cascades. Recommendation in the
+   handoff: flip all four staged flags together, once, rather than four times.
+   Gate: `docs/alignment-acceptance-criteria.md`.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -871,6 +924,11 @@ sim/
   score_rigidbody.py   # rigid-body engine gate (4 criteria: torque-free conservation/
                        #  fast-spin precession direction+rate/quaternion normalization/
                        #  torque-injection ramp — gates rigidbody.py standalone)
+  score_alignment.py   # normal-force/alignment gate (7 criteria: constraint-derived
+                       #  N vs a numerically differentiated COM path, load-transfer
+                       #  shape, lean-tracks-N, the gyroscopic-stiffness law that
+                       #  retires K_SURF_TILT, launch-attitude DOF, rosette budget,
+                       #  no-regression + 3 severed-mechanism self-tests)
   score_tipcontact.py  # tip-contact gate (7 criteria vs closed-form sphere/rolling/
                        #  tilt-sweep/drilling/precession physics + energy ledger,
                        #  + 4 severed-mechanism self-tests — gates tipcontact.py

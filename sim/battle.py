@@ -187,10 +187,36 @@ class Body:
         # _resolve_contact and the wall-strike block — so this is a stable,
         # permanent split (Z-axis: scalar convenience API; transverse:
         # vector API), not a staging area for a future full cutover.
-        self.q = np.array([1.0, 0.0, 0.0, 0.0])
+        #
+        # LAUNCH ATTITUDE (Phase 1, 2026-08-05): `lean_deg` / `lean_az_deg`
+        # seed a genuinely tilted launch. Until this existed every top left
+        # the launcher perfectly upright — the single most behaviour-defining
+        # launch DOF was simply absent, even though a real rip almost never
+        # lands a top on its axis and the owner's playtest note is that "any
+        # small launch tilt makes it drive hard like a wheel". lean_deg is the
+        # angle between the spin axis and the WORLD vertical (not the local
+        # surface normal — the launcher is held in the room, not normal to the
+        # dish); lean_az_deg is the world-frame compass direction the axis
+        # tips TOWARD, measured like every other azimuth here (0 = +x, 90 =
+        # +y). Omitted / 0.0 leaves q exactly at identity, so every existing
+        # launch, launch log and gate fixture is bit-identical.
+        lean_0 = math.radians(float(launch.get("lean_deg", 0.0) or 0.0))
+        if lean_0 == 0.0:
+            self.q = np.array([1.0, 0.0, 0.0, 0.0])
+        else:
+            az_0 = math.radians(float(launch.get("lean_az_deg", 0.0) or 0.0))
+            # tip +Z toward azimuth az_0: rotate about the horizontal axis
+            # perpendicular to that direction (right-hand rule), which is
+            # (-sin az, cos az, 0).
+            s, c = math.sin(0.5 * lean_0), math.cos(0.5 * lean_0)
+            self.q = np.array([c, -math.sin(az_0) * s, math.cos(az_0) * s, 0.0])
+        # omega stays pure spin about the body's OWN axis: a launcher spins
+        # the top about its shaft, whatever direction the shaft is pointing.
         self.omega_body = np.array([0.0, 0.0, self.spin])
         self.lean = 0.0
         self.lean_az = 0.0
+        if lean_0 != 0.0:
+            _sync_derived_pose(self)
 
     def r_at(self, world_angle):
         """Contact radius toward a world-frame direction: project the query
@@ -412,11 +438,96 @@ def contact_tilt_factor(b, r, params):
     return math.cos(min(theta_c, math.pi / 2 - 1e-3))
 
 
-def normal_force(b, r, params):
-    """Contact normal force [g*mm/s^2]: m*g scaled by the tilt grip factor
-    above, instead of a bare constant m*g."""
+def dish_curvature(r, params):
+    """d2z/dr2 of the stadium surface at radius r — the second derivative of
+    dish_height, matching dish_slope term for term.
+
+    Only the constraint-derived normal force below consumes this. Inside the
+    centre dish z'(r) = TAN*(r/R)^EXP, so z'' = TAN*EXP*r^(EXP-1)/R^EXP; the
+    outer apron has constant slope, so z'' = 0 there (the kink at R_BOWL is
+    the same one dish_slope already has — a real crease in the modelled
+    surface, not an artefact of differentiating it). Box stadium: flat floor,
+    0 everywhere, same as dish_slope."""
+    if _param(params, "STADIUM_SHAPE", "bowl") == "box":
+        return 0.0
+    R_BOWL = params.R_BOWL_MM
+    if r > R_BOWL:
+        return 0.0
+    p = _param(params, "BOWL_PROFILE_EXP", 3.0)
+    tan_w = _param(params, "BOWL_WALL_SLOPE", 0.9)
+    if p == 0.0:
+        return 0.0          # cone: constant slope, no curvature anywhere
+    # EXP < 1 makes the profile genuinely singular at the apex (r^(p-1) -> inf),
+    # which is a property of that surface, not of this code. The origin is
+    # unreachable through surface_load_factor (it short-circuits at r <= 1e-9),
+    # so floor r rather than inventing a finite value the surface doesn't have.
+    return tan_w * p * (max(r, 1e-9) / R_BOWL) ** (p - 1.0) / R_BOWL
+
+
+def surface_load_factor(b, params, vcx, vcy):
+    """Normal-force LOAD FACTOR: N / (m*g*cos(slope)), dimensionless, >= 0.
+
+    Phase 1 (2026-08-05). The normal force was quasi-static — `m*g*cos(slope)`
+    — which is the force needed to hold a body at REST on the slope. A
+    grounded body is not at rest: its COM is slaved to the stadium surface
+    (z_com = dish_height(r) + h, while grounded), so it has a real vertical
+    acceleration whenever it moves across curved ground, and the surface must
+    supply it. A top banked into a fast orbit presses HARDER into the dish;
+    that load transfer is missing from a quasi-static N.
+
+    Derivation. Newton on the COM: m*a = N*n_hat + F_friction + F_gravity.
+    Friction lies in the tangent plane, so projecting onto n_hat kills it:
+
+        N = m * (a . n_hat + g * n_z)
+
+    The constraint gives the vertical part: z_com" = z"(r)*rdot^2 + z'(r)*rddot,
+    and in polar coordinates rddot = a_r + v_phi^2/r. Substituting, with
+    n_hat = (-z' e_r + e_z)/sqrt(1+z'^2), the in-plane acceleration a_r
+    CANCELS EXACTLY:
+
+        a . n_hat = (-z'*a_r + z"*rdot^2 + z'*a_r + z'*v_phi^2/r)/sqrt(1+z'^2)
+                  = (z"*rdot^2 + z'*v_phi^2/r) / sqrt(1+z'^2)
+
+    so N depends only on position and VELOCITY, never on the in-plane forces.
+    That is what makes this well-posed rather than circular: N feeds the
+    friction force, and if N depended on the friction force we would need an
+    implicit solve every substep. It does not. Dividing through by
+    m*g*n_z = m*g/sqrt(1+z'^2):
+
+        load = 1 + (z"*rdot^2 + z'*v_phi^2/r) / g
+
+    Flat ground (box stadium, the bowl's exact centre, a zero-slope config)
+    gives exactly 1.0, so this is a strict no-op there.
+
+    Clamped at 0: a negative N means the surface would have to PULL the body
+    down to keep it on the constraint, i.e. the body has left the ground. The
+    vertical-DOF substrate (Phase 2, 2026-07-13) already owns airtime via
+    explicit kicks; unloading into a genuine ballistic launch off a convex
+    crest is real physics this does not yet model, and the clamp is the
+    conservative floor until it does."""
     G = _param(params, "G_MM_S2", 9806.65)
-    return b.mass * G * contact_tilt_factor(b, r, params)
+    r = math.hypot(b.x, b.y)
+    if r <= 1e-9:
+        return 1.0
+    zp = dish_slope(r, params)
+    zpp = dish_curvature(r, params)
+    if zp == 0.0 and zpp == 0.0:
+        return 1.0
+    ex, ey = b.x / r, b.y / r
+    rdot = vcx * ex + vcy * ey
+    v_phi = -vcx * ey + vcy * ex
+    a_n = zpp * rdot * rdot + zp * v_phi * v_phi / r
+    return max(0.0, 1.0 + a_n / G)
+
+
+def normal_force(b, params, vcx=0.0, vcy=0.0):
+    """Contact normal force [g*mm/s^2] from the surface constraint:
+    m*g*cos(slope) * surface_load_factor(...). See that function."""
+    G = _param(params, "G_MM_S2", 9806.65)
+    r = math.hypot(b.x, b.y)
+    zp = dish_slope(r, params)
+    n_z = 1.0 / math.sqrt(1.0 + zp * zp)
+    return b.mass * G * n_z * surface_load_factor(b, params, vcx, vcy)
 
 
 def _sync_derived_pose(b):
@@ -523,7 +634,7 @@ def _tip_consts(params):
 
 
 def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
-                          consts=None):
+                          consts=None, load=1.0):
     """Gravity-pivot + Coulomb contact-friction + drilling + aerodynamic
     drag torque (body frame), AND the same Coulomb friction force (world
     frame, horizontal) — the unified tip-contact model (Phase B, 2026-07-19,
@@ -581,7 +692,15 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
     ships off), C_ROLL (traverse/rolling resistance, both the spin-axis
     torque and its translational counterpart) and D_RIM_MM (compliant-rim
     patch). All three are parity-gated against tipcontact.py by
-    score_tipcontact crit8, which now sweeps every (c_roll, d_rim) corner."""
+    score_tipcontact crit8, which now sweeps every (c_roll, d_rim) corner.
+
+    `load` (Phase 1, 2026-08-05) is the constraint-derived normal-force load
+    factor from surface_load_factor() — N / (m*g*cos(slope)). It multiplies
+    BOTH the ground-reaction force whose torque produces precession AND the
+    traction N, because there is exactly one normal force and both terms are
+    it. Default 1.0 = the previous quasi-static assumption, bit-identical
+    (multiplying by 1.0 is exact, signed zeros included), which is what every
+    external caller and LOAD_TRANSFER=0 get."""
     G, LAMBDA, A_PATCH_MAX, K_DRAG, C_ROLL, D_RIM, SLOPE_FRAME = (
         consts if consts is not None else _tip_consts(params))
 
@@ -633,7 +752,7 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
                   else (0.0, 0.0, 1.0))
     if nz >= 1.0:
         down_body = None
-        fg_c = -b.mass * G
+        fg_c = -b.mass * G * load
         # NOTE: written out in full rather than algebraically reduced to
         # (r20*fg_c, r21*fg_c, r22*fg_c). At q = identity — every launch
         # frame — r20 is +0.0, so the reduced form yields -0.0 where this
@@ -656,7 +775,7 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
         # double-count it. Same operand-order (negation) convention as the
         # flat branch: Fg_body points INTO the surface, and the cross below
         # takes tau = r_c x (-Fg_body) = Fg_body x r_c.
-        n_g = b.mass * G * nz
+        n_g = b.mass * G * nz * load
         Fg_body = (n_g * db0, n_g * db1, n_g * db2)
 
     r_contact_body = _contact_point_body(q, b, params, down_body)
@@ -689,7 +808,7 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
     # not a judgment call — score_airtime.py crit4 gates it directly.
     tau_gravity = (0.0, 0.0, 0.0) if b.airborne else rb.cross3_s(Fg_body, r_contact_body)
 
-    N = b.mass * G * nz * grip
+    N = b.mass * G * nz * load * grip
     ob0, ob1, ob2 = omega_body[0], omega_body[1], omega_body[2]
     omega_world = (r00 * ob0 + r01 * ob1 + r02 * ob2,
                    r10 * ob0 + r11 * ob1 + r12 * ob2,
@@ -833,12 +952,14 @@ def _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
     return tau, fx, fy, slip_mag
 
 
-def _rotational_torque(q, omega_body, b, params, grip, vcx=0.0, vcy=0.0):
+def _rotational_torque(q, omega_body, b, params, grip, vcx=0.0, vcy=0.0,
+                       load=1.0):
     """Back-compat wrapper (torque only) — external callers (score gates,
     e.g. score_airtime's torque-free-flight criterion) call this; the
     battle substep loop uses _contact_torque_force directly to harvest the
     friction force alongside the torque."""
-    return _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy)[0]
+    return _contact_torque_force(q, omega_body, b, params, grip, vcx, vcy,
+                                 None, load)[0]
 
 
 def _resolve_contact(b1, b2, t, params, events, contact_budget):
@@ -1174,6 +1295,9 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     # contact force; the dead-beat clamp below widens only when it is on, so
     # c_roll = 0 stays bit-identical to the pre-2026-08-05 model.
     c_roll_on = tip_consts[4] > 0.0
+    # Phase 1 (2026-08-05): constraint-derived normal force instead of the
+    # quasi-static m*g*cos(slope) x contact_tilt_factor grip heuristic.
+    LOAD_TRANSFER = bool(_param(params, "LOAD_TRANSFER", 0))
 
     def frame_n_sub(live):
         """Substeps for this frame: the looser of two independent gates.
@@ -1340,17 +1464,43 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                             b.vz = 0.0
                             b.airborne = False
 
-                # 0. contact grip: r0 is the pre-move position this substep,
-                #    shared by the tilt-dependent normal force below (tip
-                #    torque, drive accel, and the new bite term all use the
-                #    SAME grip factor so a top that's fighting the slope
-                #    loses traction everywhere at once, not just partially).
-                #    Forced to 0 while airborne (Phase 2) — nothing to grip
-                #    mid-flight — which automatically zeroes both the
-                #    Coulomb friction force AND its torque (N = mass*G*grip)
-                #    with no separate gate needed at either site.
+                # Total COM velocity, frozen at substep start (constant
+                # across the RK4 stages, like grip/load) — feeds the
+                # full-slip term in the contact law and the constraint-
+                # derived normal force below.
+                vcx = b.vx_imp + b.vx_drv + b.vx_grv
+                vcy = b.vy_imp + b.vy_drv + b.vy_grv
+
+                # 0. contact normal force. Two mutually exclusive models:
+                #
+                #    LOAD_TRANSFER = 0 (pre-Phase-1): quasi-static N =
+                #    m*g*cos(slope), modulated by contact_tilt_factor's GRIP
+                #    heuristic — a top whose lean fails to track
+                #    K_SURF_TILT*atan(slope) loses traction. That reference
+                #    angle was an ASSERTION about the top's attitude; nothing
+                #    in the dynamics ever made it true.
+                #
+                #    LOAD_TRANSFER = 1 (Phase 1, 2026-08-05): N comes from the
+                #    surface constraint itself (surface_load_factor) — the COM
+                #    is slaved to dish_height(r), so crossing curved ground at
+                #    speed genuinely loads the contact harder. No attitude
+                #    assertion anywhere, so grip is identically 1 and
+                #    K_SURF_TILT drops out of the dynamics entirely.
+                #
+                #    Both feed the SAME single N (traction AND the ground
+                #    reaction whose torque precesses the body) — grip*load is
+                #    one product, so exactly one of the two factors is ever
+                #    not 1.0. Forced to 0 while airborne (Phase 2) — nothing
+                #    to grip mid-flight — which automatically zeroes both the
+                #    Coulomb friction force AND its torque with no separate
+                #    gate needed at either site.
                 r0 = math.hypot(b.x, b.y)
-                grip = 0.0 if b.airborne else contact_tilt_factor(b, r0, params)
+                if b.airborne:
+                    grip, load = 0.0, 1.0
+                elif LOAD_TRANSFER:
+                    grip, load = 1.0, surface_load_factor(b, params, vcx, vcy)
+                else:
+                    grip, load = contact_tilt_factor(b, r0, params), 1.0
 
                 # 1+2. rigid-body rotational update: gravity-pivot + Coulomb
                 #    contact-friction + drilling torque (see
@@ -1366,23 +1516,21 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 #    (position/velocity are tracked separately below via
                 #    vx_imp/vx_drv/vx_grv) — see rigidbody.py's scalar-path
                 #    docstring for the ~10x measured speedup this buys back.
-                # Total COM velocity, frozen at substep start (constant
-                # across the RK4 stages, like grip) — feeds the full-slip
-                # term in the contact law. fcell captures the friction
-                # force + slip magnitude from the FIRST torque evaluation
-                # (RK4's k1 runs at exactly this substep-start state; see
-                # rigidbody.rk4_step_rotation — deriv(q, omega) is called
-                # first), so the translation update below gets the
-                # substep-start force with zero extra evaluations.
-                vcx = b.vx_imp + b.vx_drv + b.vx_grv
-                vcy = b.vy_imp + b.vy_drv + b.vy_grv
+                # fcell captures the friction force + slip magnitude from the
+                # FIRST torque evaluation (RK4's k1 runs at exactly this
+                # substep-start state; see rigidbody.rk4_step_rotation —
+                # deriv(q, omega) is called first), so the translation update
+                # below gets the substep-start force with zero extra
+                # evaluations. vcx/vcy were frozen above, before the normal
+                # force that consumes them.
                 fcell = [0.0, 0.0, 0.0, False]
 
                 def _torque_fn(q_t, w_t, _b=b, _params=params, _grip=grip,
                                _vcx=vcx, _vcy=vcy, _fc=fcell,
-                               _consts=tip_consts):
+                               _consts=tip_consts, _load=load):
                     tau, fx, fy, slip = _contact_torque_force(
-                        q_t, w_t, _b, _params, _grip, _vcx, _vcy, _consts)
+                        q_t, w_t, _b, _params, _grip, _vcx, _vcy, _consts,
+                        _load)
                     if not _fc[3]:
                         _fc[0], _fc[1], _fc[2], _fc[3] = fx, fy, slip, True
                     return tau

@@ -11,7 +11,8 @@ Request schema:
   "tops": {"P1": "<combo folder or props json>", "P2": "..."},   # explicit, BYO
   "launches": [
      {"player": "P1", "t": 0.0, "x": -40, "y": 15, "aim_deg": -12,
-      "power_mm_s": 140, "spin_rpm": 3000, "spin_dir": 1.0}
+      "power_mm_s": 140, "spin_rpm": 3000, "spin_dir": 1.0,
+      "lean_deg": 0.0, "lean_az_deg": 0.0}
   ],
   "t_max": 300.0,
   "arena_shape": "bowl" | "box"   # optional, default "bowl" — see below
@@ -40,6 +41,13 @@ Modes:
              ready-to-simulate STL under <corpus>/_normalized; returns the STL
              root to hand straight to a catalog scan. Idempotent (skips already-
              converted categories). No physics.
+
+Launch attitude (2026-08-05): "lean_deg" is how far the top's spin axis sits
+off the WORLD vertical as it leaves the launcher, "lean_az_deg" the world
+azimuth it tips toward (0 = +x, 90 = +y, same convention as every other angle
+here). Both optional, both default 0.0 = the perfectly-upright launch that was
+the only possibility before they existed. Passed through verbatim to
+battle.Body — no conversion, unlike aim_deg/power_mm_s.
 
 arena_shape: "bowl" (default) is the circular sloped dish. "box" is a flat
 rectangular floor with vertical walls (BOX_HALF_X_MM/BOX_HALF_Y_MM/

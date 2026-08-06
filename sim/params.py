@@ -455,3 +455,22 @@ WOBBLE_FREQ_HZ = 1.8       # simulate.py (frozen Unit 1) only: fixed-rate
 # settles instead of still ticking fast right before topple.
 WOBBLE_FREQ_BASE_HZ = 0.25   # floor frequency near topple (Hz)
 K_WOBBLE_FREQ_SPIN = 0.005   # Hz per rad/s of spin
+
+# --- Phase 1: contact normal force from the surface constraint -------------
+LOAD_TRANSFER = 0            # 0/1 — derive the contact normal force from the
+                             # SURFACE CONSTRAINT (battle.surface_load_factor:
+                             # the COM is slaved to dish_height(r), so crossing
+                             # curved ground at speed genuinely loads the tip
+                             # harder — N = m*(g*n_z + a.n_hat), where the
+                             # in-plane acceleration cancels exactly) instead
+                             # of the quasi-static N = m*g*cos(slope) scaled by
+                             # contact_tilt_factor's grip heuristic.
+                             #
+                             # The heuristic it replaces ASSERTED, via
+                             # K_SURF_TILT, that a top's lean tracks 0.95x the
+                             # local surface tilt — nothing in the rigid-body
+                             # dynamics ever made that true, and K_SURF_TILT
+                             # appeared in exactly one place, only as a grip
+                             # scalar. With LOAD_TRANSFER=1 the grip factor is
+                             # identically 1 and K_SURF_TILT drops out of the
+                             # dynamics entirely.
