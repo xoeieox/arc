@@ -909,6 +909,13 @@ first (`numpy`, `trimesh`, `matplotlib`).
    3.313 over 22 apoapses, the full in-plane force budget flattens it to
    1.000.
 
+   **The living roadmap for this initiative is `docs/physics-roadmap.md`** —
+   current state, the next blocker, the staged-flag ledger, outstanding
+   owner-evidence requests, and a falsification graveyard of beliefs already
+   measured false (do not re-derive them). Read it before starting physics
+   work, and AMEND IT IN PLACE when a phase lands rather than only writing a
+   new handoff.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
