@@ -7,7 +7,7 @@ than deleting them. The point is that a fresh session can read this one file
 and know what is true, what is next, and what has already been tried and
 failed.
 
-**Last edited:** 2026-08-05, after Phase 2.
+**Last edited:** 2026-08-05, after Phase 2 + the reference-stadium sizing pass.
 
 ---
 
@@ -19,8 +19,10 @@ failed.
 * §6 is what is blocked on owner evidence, in the ratio-and-yes/no format
   that has actually converted into gate criteria.
 * §7 is the falsification graveyard. **Check it before deriving anything** —
-  four load-bearing beliefs have already been measured false, two of them
+  five load-bearing beliefs have already been measured false, two of them
   after they had routed weeks of work.
+* §8 is the reference stadium sizing, derived from owner-supplied dimensions.
+* §9 is the short list of owner-established facts that are easy to forget.
 
 Every phase that lands gets: a gate script in `sim/`, an acceptance-criteria
 doc in `docs/`, a handoff in `docs/handoffs/`, and an entry here.
@@ -32,8 +34,8 @@ doc in `docs/`, a handoff in `docs/handoffs/`, and an entry here.
 | phase | status | gate |
 |---|---|---|
 | **1 — spin-axis alignment + a real normal force** | **LANDED** 2026-08-05. Normal force rooted in the surface constraint. Alignment **falsified** (§7.1) and `contact_tilt_factor` retired. Launch attitude DOF added. | `score_alignment.py` 7/7 |
-| **2 — stadium as geometry, not a spring** | **LANDED** 2026-08-05, *first item only*. Exact constrained radial dynamics; boundary wall is a real surface; ring-out is emergent overshoot. The `g/2` containment ceiling **falsified** (§7.3). Zone sizing and the return rail deferred to §6. | `score_stadium_geometry.py` 7/7 |
-| **2b — size the three zones** | **BLOCKED** on stadium dimensions (§6.1). | — |
+| **2 — stadium as geometry, not a spring** | **LANDED** 2026-08-05, *first item only*. Exact constrained radial dynamics; boundary wall is a real surface; ring-out is emergent overshoot. The `g/2` containment ceiling **falsified** (§7.3). Zone sizing and the return rail deferred — see 2b/2c. | `score_stadium_geometry.py` 7/7 |
+| **2b — size the three zones** | **DERIVED, not landed.** Owner supplied reference dimensions 2026-08-05; §8 has the mapping and a measured candidate config. Cannot be validated behaviourally or made default until Phase P — see §8.4. | — |
 | **2c — the return rail** | **BLOCKED** on rail mechanics (§6.2). | — |
 | **P — the pocket park** *(new; see §2)* | **NOT STARTED.** Now the biggest single obstacle. | — |
 | **F — the flip** *(new; see §3)* | **NOT STARTED.** Five staged flags, one re-anchor job. Gates Phase 3 and 5. | — |
@@ -100,11 +102,28 @@ yet tested:
    missing is the *rattle* (Phase 4) breaking it — in which case Phase 4
    moves ahead of this.
 
+**Three more things measured 2026-08-05 while sizing the reference stadium
+(§8), all of which tighten the diagnosis:**
+
+* **It is independent of stadium geometry.** Needle and ball travel *exactly*
+  0.07 m whether the zone outside the ridge sits level with the crest or 24 mm
+  below it. They never reach the geometry, so no amount of shaping can touch
+  them.
+* **It is independent of the launch.** Tripling the rip speed (300 → 900 mm/s)
+  moves needle from 0.13 m to 0.31 m. It is a genuine attractor, not a
+  question of putting in enough energy.
+* **It is erratic in rpm for the one tip that does escape.** In the same
+  stadium the flat bit runs 9.9 m at 8000 rpm but only 1.8 m at 14000 and
+  1.7 m at 20000. Whether a top falls into the basin is close to a coin flip
+  with respect to spin — which is the sharpest statement of the problem so
+  far, and is not behaviour any real top has.
+
 **Gate shape when it is attempted:** needle and ball must travel a
 non-trivial multiple of their launch-radius over their life in the shipping
-stadium, and the archetype ordering (flat > ball > needle in path length,
-needle > ball > flat in spin life) must survive. Both are ratios, so both are
-gateable without absolute calibration.
+stadium; the archetype ordering (flat > ball > needle in path length, needle >
+ball > flat in spin life) must survive; and path length must vary
+*monotonically* with rpm rather than jumping around. All three are ratios or
+orderings, so all three are gateable without absolute calibration.
 
 ---
 
@@ -213,13 +232,16 @@ observations** — "20-45 s on a balanced combo" and "flat should flower,
 needle and ball shouldn't" both became criteria directly. Absolutes need a
 calibration rig; ratios don't.
 
-1. **Stadium dimensions** (unblocks 2b). Bowl radius and depth, apron width
-   and slope, overall diameter. Ratios are fine: "the apron is about a third
-   of the bowl radius", "the wall is roughly twice as steep as the dish rim".
-   Also: **how far up the wall does a top actually ride** — near the lip, or
-   only a third of the way? That sets `WALL_PROFILE_EXP` directly.
+1. ~~**Stadium dimensions**~~ — **ANSWERED 2026-08-05.** See §8. One yes/no
+   follow-up remains and it is the highest-value question on this list:
+   **outside the ridge, is the surface level with the ridge crest, or does it
+   sit lower?** Measured, that single bit swings the flat bit's path length
+   from 1.3 m to 9.9 m (§8.3). Depth turned out *not* to matter (§8.2), so it
+   is no longer being asked for.
 2. **The return rail** (unblocks 2c). Does a top come off the rail *faster*
    than it went on, or just pointed differently? Yes/no picks the model.
+   (The reference photo shows the ridge is toothed on its inner face, so the
+   rail and the ridge appear to be the same structure — worth confirming.)
 3. **The rattle** (§5.1, and possibly §2). Does a flat bit visibly rattle
    while it runs — buzz-in-place, or travel? Do tops visibly leave the ground?
 4. **Floor friction** (§5.2, and it bears on whether §2's drive ceiling is
@@ -301,7 +323,87 @@ so they are not retried:
 
 ---
 
-## 8. Things that are true and easy to forget
+## 8. Reference stadium sizing (owner-supplied, 2026-08-05)
+
+Dimensions supplied by the owner for a real commercial stadium of the class
+Arc is approximating. Recorded here as **derived numbers only** — no product,
+line or feature names, same treatment as the Tier-0 calibration table
+(see the zero-bundled-designs invariant in `CLAUDE.md`).
+
+### 8.1 The mapping
+
+| supplied | mm | maps to |
+|---|---|---|
+| play-area diameter 365 | **r = 182.5** | `R_OUT_MM` — the ring-out boundary |
+| ridge diameter 210 | **r = 105** | `R_BOWL_MM` — the central bowl rim *is* the ridge crest |
+| overall 430 x 440 | — | outer casing incl. the two exit pockets (120 and 190 long); outside the play area, not modelled |
+| bowl depth | **not supplied** | see 8.2 — turned out not to matter |
+
+**The headline for sizing:** the shipped arena's overall radius is already
+almost exactly right — 180 vs 182.5 — but the **zone proportions are badly
+wrong**. Shipped is a 160 mm dish with a 20 mm strip outside it (11% of the
+play area outside the bowl). The reference is a 105 mm dish with a 77 mm outer
+zone (**67% of the play radius, and 67% of the play *area*, outside the
+bowl**). Arc has been simulating a stadium that is nearly all bowl.
+
+### 8.2 Bowl depth is not load-bearing — stop asking for it
+
+Swept 8 / 15 / 25 / 40 mm of bowl depth at fixed radii. The flat bit's life
+changes by **4%** (38.2 → 36.8 s) and every qualitative outcome is identical;
+needle and ball are pocket-parked at every depth. Depth sets peak speed
+(537 → 1182 mm/s) and nothing else that matters yet. **15 mm** (a 27° rim
+slope, `BOWL_WALL_SLOPE` 0.50 at `BOWL_PROFILE_EXP` 2.5) is a reasonable
+placeholder and does not need measuring.
+
+### 8.3 What DOES matter: is the outer zone below the ridge crest?
+
+The current three-zone model rises monotonically. A *ridge* is a crest — the
+surface goes back down outside it — which is representable as a **negative**
+`WALL_LEDGE_SLOPE` (`surface_radial_accel` handles `z' < 0` correctly; the
+tuning-panel range 0-0.5 does not reach it, so this is a params-level config
+for now).
+
+Measured, bowl depth 15 mm, 81° wall, flat bit at 8000 rpm:
+
+| outer zone vs crest | flat-bit path | peak speed |
+|---|---|---|
+| level (`WALL_LEDGE_SLOPE` 0.0) | 1.3 m | 721 mm/s |
+| 3.0 mm below (−0.05) | 1.3 m | 718 mm/s |
+| **7.2 mm below (−0.12)** | **9.9 m** | **2469 mm/s** |
+
+A 7 mm difference in one number is worth **7.6x** in how much of the stadium a
+top actually uses. This is the single highest-value observation still
+outstanding, and it is a yes/no (§6.1).
+
+### 8.4 A candidate config, and why it is NOT the new default
+
+```
+R_BOWL_MM        105.0      BOWL_WALL_SLOPE   0.50   (15 mm deep, 27 deg rim)
+R_WALL_MM        165.0      BOWL_PROFILE_EXP  2.5
+R_OUT_MM         182.5      WALL_LEDGE_SLOPE -0.12   (ridge crest, 7.2 mm drop)
+                            WALL_RIM_SLOPE    6.0    (81 deg)
+                            WALL_PROFILE_EXP  2.0
+                            K_WALL            0.0    (geometry, not a spring)
+```
+
+Wall steepness was chosen by measurement, not taste: at `WALL_RIM_SLOPE` 0.5
+the flat bit rings out at 8000 rpm; at 2.0 it holds 8000 but not 14000; at
+**6.0 it contains 3000-20000 rpm** with no spring at all. 12.0 is
+indistinguishable from 6.0, so 6.0 is the knee.
+
+**This stays a documented candidate rather than the shipped default**, for one
+reason: it cannot be validated. In this config needle and ball never leave the
+pocket at any rpm, and the flat bit's path length jumps 9.9 → 1.8 → 1.7 m
+across 8000 / 14000 / 20000 rpm. Two of three archetypes are inert and the
+third is erratic, so there is no behavioural signal to size against. Changing
+the defaults would also re-anchor several gates against exactly that.
+
+**Sequence: fix Phase P, then adopt this sizing, then flip (§3).** The sizing
+is ready and waiting on P, not on more measurement.
+
+---
+
+## 9. Things that are true and easy to forget
 
 * **Rim contact is CORRECT.** Owner playtest testimony (mem.db
   `research/arc-flat-bit-real-behaviour`): a real flat bit does not sit flush
