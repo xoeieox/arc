@@ -90,7 +90,20 @@ SLOPE_CONTACT_FRAME = 0      # 0/1 — solve tip contact against the LOCAL DISH
                              # a_c*omega: PagodaCalm's measured 4.34mm facet
                              # at 8000 rpm gives 3.6 m/s, while a 160mm bowl
                              # at BOWL_WALL_SLOPE=0.5 can hold at most
-                             # sqrt(g*sin*cos*r) ~ 0.79 m/s. Traverse
+                             # sqrt(g*sin*cos*r) ~ 0.79 m/s.
+                             #
+                             # CORRECTED 2026-08-05 (Phase 2): that 0.79 m/s
+                             # ceiling, and the "sin*cos <= 0.5 caps it for
+                             # ANY slope" conclusion built on it, were an
+                             # ARTEFACT of the missing surface-constraint
+                             # factor, not physics. The real circular-orbit
+                             # balance is the banked turn v^2/r = g*tan(beta),
+                             # which is unbounded — see SURFACE_CONSTRAINT
+                             # below and sim/score_stadium_geometry.py
+                             # criterion 4, which measures a 200mm arena
+                             # holding 4006 mm/s behind a steep wall band.
+                             # The drive ceiling IS containable by geometry.
+                             # Traverse
                              # resistance (C_ROLL, both halves) caps the
                              # measured travel near 0.8 m/s at c_roll ~ 0.085
                              # — the same value that lands spin life on the
@@ -174,6 +187,76 @@ BOWL_PROFILE_EXP = 2.5     # z'(r) = SLOPE*(r/R_BOWL)^EXP: flat center pocket
                            # the radial swoop through the pocket gets on the
                            # now much wider dish (see stadium-acceptance-
                            # criteria.md's resize changelog)
+SURFACE_CONSTRAINT = 0     # 0/1 — integrate the EXACT constrained radial
+                           # dynamics of a body on the surface of revolution
+                           # z = dish_height(r), instead of gravity's
+                           # along-slope pull alone (battle.surface_radial_
+                           # accel). Phase 2, 2026-08-05. Adds two terms that
+                           # are constraint effects rather than forces: the
+                           # (1+z'^2) effective mass on radial motion, and
+                           # the wall-curvature choke -z'z''*rdot^2. Both
+                           # vanish identically at z' = 0 (box stadium, dish
+                           # centre) and are a ~20% correction on the shallow
+                           # centre dish; on a steep wall they decide
+                           # containment outright. The circular-orbit balance
+                           # becomes v^2/r = g*tan(beta) — the textbook
+                           # banked turn — where the previous model gave
+                           # g*sin(beta)cos(beta), whose g/2 ceiling over all
+                           # slopes is the "no dish geometry can hold 3.6 m/s
+                           # under 1.9 m across" result in the 2026-08-05
+                           # slope-contact-frame and Phase-1 handoffs. That
+                           # ceiling is an artefact of the dropped factor:
+                           # g*tan(beta) is unbounded, so a near-vertical
+                           # wall contains any speed. SHIPPED OFF pending the
+                           # single combined re-anchor of SLOPE_CONTACT_FRAME
+                           # / C_ROLL / D_RIM_MM / LOAD_TRANSFER / this,
+                           # recommended in Phase 1's handoff §6.
+SURF_CURV_MAX_PER_SUB = 0.001  # SOLVER STABILITY (blocklisted from tuning.py,
+                           # like CONTACT_ROT_MAX_DEG). Max change in surface
+                           # slope, |z''*rdot|*dt_sub, a body may cross in one
+                           # substep while SURFACE_CONSTRAINT is on. The exact
+                           # constraint terms are VELOCITY-dependent, so unlike
+                           # the old position-only pull (integrated
+                           # symplectically: measured 4e-4 energy drift over
+                           # 4s) they carry real first-order energy error that
+                           # scales with how fast the surface bends under the
+                           # body — 14.2% loss per 4s on an 83deg wall band at
+                           # the spin gate's own substep, halving cleanly with
+                           # dt. 0.001 was chosen from that convergence
+                           # sweep: it lands 2.1% there (the measured floor —
+                           # halving again to 0.0005 does not improve on it)
+                           # for a 2.3x substep cost ON THE WALL, and costs
+                           # nothing at all on the shipping stadium, where the
+                           # spin gate is already the binding one (measured
+                           # 1.4s for a 20s solo either way). See battle.
+                           # frame_n_sub's surface gate.
+N_SUB_SURF_MAX = 4000      # SOLVER STABILITY. Cap on the surface gate's
+                           # substep count, same role as N_SUB_SPIN_MAX /
+                           # N_SUB_CONTACT_MAX.
+WALL_RIM_SLOPE = 0.0       # dz/dr at R_OUT — the BOUNDARY WALL's steepness.
+                           # The band from R_WALL_MM out to R_OUT_MM ramps
+                           # from WALL_LEDGE_SLOPE to this, as
+                           # u^WALL_PROFILE_EXP. Values are tan(angle): 1.0 =
+                           # 45deg, 5.0 = 78.7deg, 10.0 = 84.3deg. Defaults
+                           # EQUAL to WALL_LEDGE_SLOPE (both 0.0), which
+                           # collapses the band to the pre-2026-08-05
+                           # constant-slope strip exactly — a strict no-op.
+                           # Set it to make the wall a real surface: a body
+                           # then climbs it, is turned around by geometry
+                           # (gravity + normal force + friction, the same
+                           # path as the floor), and only leaves by genuinely
+                           # overshooting R_OUT — emergent ring-out instead
+                           # of K_WALL's spring and WALL_CLIMB_MM_S's
+                           # threshold. Needs SURFACE_CONSTRAINT = 1 to hold
+                           # anything: without the constraint factor a
+                           # steeper wall contains LESS, not more (see
+                           # SURFACE_CONSTRAINT above).
+WALL_PROFILE_EXP = 2.0     # shape of the wall band's ramp, z' = LEDGE +
+                           # (RIM-LEDGE)*u^EXP with u = (r-R_WALL)/(R_OUT-
+                           # R_WALL). 1.0 = linear ramp (constant curvature);
+                           # higher = the apron stays gentle further out and
+                           # the wall turns up sharply near the boundary,
+                           # which is the shape of a real stadium lip.
 WALL_LEDGE_SLOPE = 0.0     # outer APRON slope past R_BOWL. 0.0 = flat catch
                            # strip (the 2026-07-06 "the rim IS the edge"
                            # design). A real stadium has a gentle apron here

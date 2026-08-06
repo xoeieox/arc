@@ -11,6 +11,13 @@ static var R_BOWL := 160.0
 static var R_OUT := 180.0
 static var WALL_SLOPE := 0.5
 static var PROFILE_EXP := 2.5
+# Outer zones — see battle.dish_slope. R_WALL defaults to R_BOWL (no apron)
+# and RIM_SLOPE to LEDGE_SLOPE (no wall band), which together collapse the
+# surface to the two-zone dish this file rendered before 2026-08-05.
+static var LEDGE_SLOPE := 0.0
+static var R_WALL := 160.0
+static var RIM_SLOPE := 0.0
+static var WALL_EXP := 2.0
 
 # Arena shape (solo mode only — see Main.gd/arc_pipeline.py's arena_shape).
 # "bowl" (default) is the circular sloped dish above. "box" is a flat
@@ -32,11 +39,31 @@ static func bowl_height(r: float) -> float:
 	# doesn't depend on position.
 	if SHAPE == "box":
 		return 0.0
-	# z'(r) = WALL_SLOPE*(r/R_BOWL)^PROFILE_EXP inside R_BOWL, so
-	# z(r) = SLOPE*R_BOWL/(EXP+1) * (r/R_BOWL)^(EXP+1), flat catch strip
-	# outside (no sloped ledge).
-	var rc: float = min(r, R_BOWL) / R_BOWL
-	return WALL_SLOPE * R_BOWL / (PROFILE_EXP + 1.0) * pow(rc, PROFILE_EXP + 1.0)
+	# A term-for-term port of battle.dish_height's three zones:
+	#   centre dish   z'(r) = WALL_SLOPE*(r/R_BOWL)^PROFILE_EXP
+	#   outer apron   z'(r) = LEDGE_SLOPE
+	#   boundary wall z'(r) = LEDGE + (RIM-LEDGE)*u^WALL_EXP,
+	#                         u = (r-R_WALL)/(R_OUT-R_WALL)
+	# Before 2026-08-05 this clamped r to R_BOWL and rendered a flat strip
+	# outside regardless of WALL_LEDGE_SLOPE — so the drawn surface silently
+	# diverged from the one physics ran on for any sloped-apron config. It
+	# does not any more: the wall is real geometry now, and the whole point
+	# is that the player can see what contains them.
+	var r_wall: float = max(R_WALL, R_BOWL)
+	var r_out: float = max(R_OUT, r_wall)
+	var z_rim: float = WALL_SLOPE * R_BOWL / (PROFILE_EXP + 1.0)
+	if r <= R_BOWL:
+		return z_rim * pow(r / R_BOWL, PROFILE_EXP + 1.0)
+	# One expression for apron+wall, and an exact (not is_equal_approx)
+	# comparison, so this stays arithmetically identical to dish_height rather
+	# than merely close — same reason as the comment there.
+	var z: float = z_rim + (r - R_BOWL) * LEDGE_SLOPE
+	if r <= r_wall or RIM_SLOPE == LEDGE_SLOPE:
+		return z
+	var q: float = max(WALL_EXP, 0.0001)
+	var w: float = max(r_out - r_wall, 0.0001)
+	var u: float = (r - r_wall) / w
+	return z + (RIM_SLOPE - LEDGE_SLOPE) * w * pow(u, q + 1.0) / (q + 1.0)
 
 ## Sync the rendered stadium to an active tuning snapshot ({} = defaults).
 static func apply_geometry(tuning: Dictionary) -> void:
@@ -44,6 +71,10 @@ static func apply_geometry(tuning: Dictionary) -> void:
 	R_OUT = float(tuning.get("R_OUT_MM", 180.0))
 	WALL_SLOPE = float(tuning.get("BOWL_WALL_SLOPE", 0.5))
 	PROFILE_EXP = float(tuning.get("BOWL_PROFILE_EXP", 2.5))
+	LEDGE_SLOPE = float(tuning.get("WALL_LEDGE_SLOPE", 0.0))
+	R_WALL = float(tuning.get("R_WALL_MM", R_BOWL))
+	RIM_SLOPE = float(tuning.get("WALL_RIM_SLOPE", LEDGE_SLOPE))
+	WALL_EXP = float(tuning.get("WALL_PROFILE_EXP", 2.0))
 	BOX_HX = float(tuning.get("BOX_HALF_X_MM", 260.0))
 	BOX_HY = float(tuning.get("BOX_HALF_Y_MM", 170.0))
 	BOX_MARGIN = float(tuning.get("BOX_OUT_MARGIN_MM", 20.0))
@@ -95,11 +126,20 @@ func _build_bowl() -> void:
 		_add_box_floor(st)
 		_add_box_walls(st)
 	else:
-		var rings := 28
+		# Two radial segments so a steep wall band gets its own tessellation:
+		# a uniform 28 rings out to R_WALL would put only 2-3 across a 40 mm
+		# boundary wall that climbs 150+ mm, rendering it as a faceted cliff.
+		var r_wall: float = clamp(max(R_WALL, R_BOWL), 0.0, R_OUT)
+		var radii: Array[float] = []
+		for i in range(29):
+			radii.append(r_wall * float(i) / 28.0)
+		if R_OUT > r_wall:
+			for i in range(1, 17):
+				radii.append(r_wall + (R_OUT - r_wall) * float(i) / 16.0)
 		var segs := 64
-		for i in range(rings):
-			var r0 := R_OUT * float(i) / rings
-			var r1 := R_OUT * float(i + 1) / rings
+		for i in range(radii.size() - 1):
+			var r0: float = radii[i]
+			var r1: float = radii[i + 1]
 			for j in range(segs):
 				var a0 := TAU * float(j) / segs
 				var a1 := TAU * float(j + 1) / segs

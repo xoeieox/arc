@@ -834,6 +834,81 @@ first (`numpy`, `trimesh`, `matplotlib`).
    handoff: flip all four staged flags together, once, rather than four times.
    Gate: `docs/alignment-acceptance-criteria.md`.
 
+   Phase 2 of that roadmap ("Stadium as geometry, not a spring") LANDED
+   2026-08-05 (7/7 PASS + 4 self-tests, `sim/score_stadium_geometry.py`).
+   **A fresh session should read
+   `docs/handoffs/2026-08-05-phase-2-stadium-as-geometry.md` FIRST** — it
+   falsifies a number that routed the whole initiative. Core finding: the
+   surface constraint was only half implemented. `battle.py` integrates
+   position in the flat horizontal plane, so everything the stadium does to
+   in-plane motion must arrive as an in-plane acceleration, and step 2c
+   supplied exactly one term — gravity's along-slope pull, `a_r =
+   -g*z'/(1+z'^2)`. That is the right FORCE, but a constraint is not only a
+   force: the Lagrangian for a particle on `z = h(r)` gives `rddot =
+   [v_phi^2/r - g*h' - h'*h''*rdot^2]/(1+h'^2)`, so TWO terms were missing,
+   both constraint effects — the `(1+h'^2)` effective mass on radial motion
+   (a body climbing a steep wall is mostly moving VERTICALLY; its horizontal
+   coordinate barely advances) and the wall-curvature choke `-h'h''rdot^2`.
+   Both vanish identically at `h' = 0` and are ~20% on the shallow centre
+   dish; on a steep wall they decide everything. **Consequence, and the
+   falsification:** the circular-orbit balance becomes `v^2/r = g*tan(beta)`
+   — the textbook BANKED TURN, unbounded — where the old model gave
+   `g*sin(b)cos(b)`, whose `g/2` ceiling over all slopes is the "no dish
+   geometry can hold 3.6 m/s under 1.9 m across, so it is a drive-model
+   problem not a stadium one" conclusion in BOTH predecessor handoffs. That
+   cap is an artefact of the dropped factor, and the old model is not merely
+   low but NON-MONOTONE: measured at r=175 in a 200mm arena, it peaks at 964
+   mm/s near 45deg then FALLS to 561 at 84deg, while the exact constraint
+   climbs 907 -> 1829 -> 2843 -> 4006 mm/s. The tip drive's own rolling
+   ceiling (`a_c*omega` = 3639 mm/s at 8000 rpm) is therefore containable by
+   geometry, in an arena the game already has. Independent cross-check kept
+   as crit3: Phase 1's `surface_load_factor`, derived the day before from a
+   different equation, returns `load = 1 + z'^2` on the banked orbit, i.e.
+   `N = m*g/cos(beta)` — the textbook banked-turn normal force, matched to
+   1.4e-16, neither formula fitted to the other. Also landed: the stadium
+   surface is now THREE zones in one function (`dish_slope`/`dish_height`/
+   `dish_curvature` — centre dish / apron / boundary wall band, with
+   `WALL_RIM_SLOPE` + `WALL_PROFILE_EXP` ramping the band), so ring-out is
+   emergent overshoot — with `K_WALL = 0`, no spring anywhere, the measured
+   escape threshold is the closed-form energy budget
+   `sqrt(2*g*dh/(1+h'^2))` to 0.4%; `Arena.gd::bowl_height` is now a
+   term-for-term port of it (fixing a real pre-existing divergence: it
+   clamped r to `R_BOWL` and drew a flat strip regardless of
+   `WALL_LEDGE_SLOPE`, so the drawn and simulated surfaces disagreed for any
+   sloped-apron config); and `frame_n_sub` gained a third substep gate
+   (`SURF_CURV_MAX_PER_SUB`, blocklisted from tuning) because the exact
+   constraint terms are VELOCITY-dependent and so, unlike the old
+   position-only pull, are not integrated symplectically — measured 14.2%
+   energy LOSS per 4s on an 83deg wall band at the spin gate's own substep,
+   2.1% with the gate, and zero cost on the shipping stadium where the spin
+   gate is already binding. Everything ships DEFAULT-OFF
+   (`SURFACE_CONSTRAINT = 0`, `WALL_RIM_SLOPE == WALL_LEDGE_SLOPE`), same
+   staging as the other four flags, and crit6 gates that as bit-identity
+   against an inline re-implementation of the pre-Phase-2 surface rather
+   than as approximate agreement. Deliberately NOT done, both blocked on
+   evidence the roadmap itself asked for: the stadium is not RESIZED (needs
+   real bowl/apron/overall dimensions — the shipped geometry is a deliberate
+   2026-07-06 owner decision, and picking numbers without measurements would
+   be inventing a stadium), and the return rail is not built (needs to know
+   whether it purely redirects or genuinely accelerates). Gate:
+   `docs/stadium-geometry-acceptance-criteria.md`. Measured with ALL FIVE
+   staged flags on and a wall band at shipping scale (`R_OUT` 210), the flat
+   bit's death changes from `ring_out` at 3.3s to `sleep_out` at 19.5s with a
+   12.8m path riding r=204 — a top that runs the stadium for its whole life
+   and dies of spin rather than geometry, inside the owner's own 20-45s
+   spin-life band, and the first time this initiative has produced that.
+   Three things it does NOT fix, all load-bearing for the flip decision:
+   (1) needle and ball STILL PARK in the pocket (0.1m of travel in 60s,
+   never leaving the launch speed) — the pocket-park bistability of the
+   slope-contact-frame handoff §3, which lives in the CENTRE of the dish and
+   is now the biggest single obstacle to flipping the set; (2) a bigger
+   stadium is WORSE (an `R_OUT` 280 / `R_BOWL` 200 / slope-0.6 arena rings
+   out at 5.0s where the 210 one holds 19.5s — zone sizing has interior
+   optima, it is not a "make it bigger" knob); (3) the flower is unchanged
+   and Phase 1's diagnosis survives intact — dish alone draws excursion
+   3.313 over 22 apoapses, the full in-plane force budget flattens it to
+   1.000.
+
    Keep pushing per `docs/playable-state-scope.md`; anything on that doc's
    out-of-scope list needs a human check-in first.
 
@@ -924,6 +999,12 @@ sim/
   score_rigidbody.py   # rigid-body engine gate (4 criteria: torque-free conservation/
                        #  fast-spin precession direction+rate/quaternion normalization/
                        #  torque-injection ramp — gates rigidbody.py standalone)
+  score_stadium_geometry.py # stadium-as-geometry gate (7 criteria: engine vs an
+                       #  independent Lagrangian integrator, banked-turn balance,
+                       #  N = m*g/cos(beta) cross-check against Phase 1, the
+                       #  falsified g/2 containment ceiling, emergent ring-out vs
+                       #  the closed-form energy budget, bit-identical default,
+                       #  no-regression + 4 severed-mechanism self-tests)
   score_alignment.py   # normal-force/alignment gate (7 criteria: constraint-derived
                        #  N vs a numerically differentiated COM path, load-transfer
                        #  shape, lean-tracks-N, the gyroscopic-stiffness law that
@@ -943,7 +1024,7 @@ sim/
                    #  shape-aware for the box stadium's non-radial geometry;
                    #  mech_energy: shared rotational+translational+vertical+PE
                    #  energy formula used by every energy-honesty gate)
-  tuning.py        # physics tuning surface: 51-param catalog + JSON config overlay
+  tuning.py        # physics tuning surface: 50-param catalog + JSON config overlay
   score_tuning.py  # tuning gate (5 criteria + determinism/poisoned-catalog self-tests)
   params.py        # tunable constants (Unit 1 orbit + collision + stadium + airtime
                    #  groups; + STADIUM_SHAPE/box-extent constants for the box stadium)

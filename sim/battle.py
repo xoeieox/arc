@@ -280,14 +280,44 @@ def _quake_direction(b, t):
     return frac * 2.0 * math.pi
 
 
+def _outer_zones(params, R_BOWL):
+    """The two OUTER stadium zone boundaries, ordered and self-consistent:
+    (R_WALL, R_OUT). R_WALL is floored at R_BOWL (a config that sets it lower
+    has no apron, not a negative one) and R_OUT at R_WALL.
+
+    Deliberately not folded into a single _zone_radii(params) helper: the
+    three dish_* functions are among the hottest in the engine and are called
+    with r inside the centre dish the overwhelming majority of the time, so
+    they resolve R_BOWL themselves and only reach for these two once a radius
+    is genuinely past the dish."""
+    R_WALL = max(_param(params, "R_WALL_MM", R_BOWL), R_BOWL)
+    return R_WALL, max(_param(params, "R_OUT_MM", 110.0), R_WALL)
+
+
 def dish_slope(r, params):
-    """dz/dr of the stadium surface at radius r: a flat-centered dish that
-    steepens into the outer wall, z'(r) = TAN * (r/R_BOWL)^EXP inside R_BOWL
-    (the identical surface Arena.gd renders), then the gentler outer APRON out
-    to R_OUT. Flat middle -> slow tops wander the pocket; steep bowl wall ->
-    fast tops ride it over a wide speed range; the gentle apron past the bowl
-    is where a genuinely over-speed top runs (and where the boundary wall zone
-    eventually catches it, at R_WALL_MM — see wall_probe).
+    """dz/dr of the stadium surface at radius r. THREE zones, one surface:
+
+      centre dish   r <= R_BOWL    z' = TAN * (r/R_BOWL)^EXP
+      outer apron   r <= R_WALL    z' = WALL_LEDGE_SLOPE (constant)
+      boundary wall r >  R_WALL    z' ramps LEDGE -> WALL_RIM_SLOPE over the
+                                   band, as u^WALL_PROFILE_EXP with
+                                   u = (r - R_WALL)/(R_OUT - R_WALL)
+
+    Flat middle -> slow tops wander the pocket; steep bowl wall -> fast tops
+    ride it over a wide speed range; the gentle apron is where a genuinely
+    over-speed top runs out to; and the boundary wall is the surface that
+    turns it around.
+
+    The wall BAND (2026-08-05, Phase 2) is what makes the boundary a piece of
+    geometry rather than a spring constant. Before it, everything past R_BOWL
+    was a constant-slope strip and containment came from K_WALL*depth plus a
+    WALL_CLIMB_MM_S threshold — a phenomenological force with no surface
+    behind it. Now the wall is just steep ground, containment comes from the
+    same gravity + normal-force + friction path as the floor, and ring-out is
+    emergent overshoot (the body genuinely climbs past R_OUT) rather than a
+    threshold test. WALL_RIM_SLOPE defaults to WALL_LEDGE_SLOPE, which
+    collapses the band to the constant-slope strip EXACTLY — a strict no-op
+    for every pre-existing config.
 
     Box stadium: the floor is flat everywhere, so this returns 0 unconditionally
     — which alone zeroes the in-plane gravity pull (step 2c) and the slope-tilt
@@ -298,11 +328,21 @@ def dish_slope(r, params):
     if r <= R_BOWL:
         return (_param(params, "BOWL_WALL_SLOPE", 0.9)
                 * (r / R_BOWL) ** _param(params, "BOWL_PROFILE_EXP", 3.0))
-    return _param(params, "WALL_LEDGE_SLOPE", 0.15)
+    ledge = _param(params, "WALL_LEDGE_SLOPE", 0.15)
+    rim = _param(params, "WALL_RIM_SLOPE", ledge)
+    if rim == ledge:
+        return ledge
+    R_WALL, R_OUT = _outer_zones(params, R_BOWL)
+    if r <= R_WALL:
+        return ledge
+    q = max(_param(params, "WALL_PROFILE_EXP", 2.0), 1e-9)
+    u = (r - R_WALL) / max(R_OUT - R_WALL, 1e-9)
+    return ledge + (rim - ledge) * u ** q
 
 
 def dish_height(r, params):
-    """z(r) of the stadium surface (integral of dish_slope; PE reference).
+    """z(r) of the stadium surface (integral of dish_slope; PE reference),
+    matching dish_slope zone for zone.
     Box stadium: flat floor, height 0 everywhere (see dish_slope)."""
     if _param(params, "STADIUM_SHAPE", "bowl") == "box":
         return 0.0
@@ -312,7 +352,23 @@ def dish_height(r, params):
     z_rim = tan_w * R_BOWL / (p + 1.0)
     if r <= R_BOWL:
         return z_rim * (r / R_BOWL) ** (p + 1.0)
-    return z_rim + (r - R_BOWL) * _param(params, "WALL_LEDGE_SLOPE", 0.15)
+    ledge = _param(params, "WALL_LEDGE_SLOPE", 0.15)
+    # Deliberately ONE expression for apron+wall (rather than accumulating
+    # per zone): the constant-slope continuation z_rim + (r-R_BOWL)*ledge is
+    # exactly the pre-Phase-2 formula, association and all, so a collapsed
+    # band (rim == ledge) is bit-identical rather than merely equal to
+    # within a few ULP. Criterion 6 of score_stadium_geometry.py gates that.
+    z = z_rim + (r - R_BOWL) * ledge
+    rim = _param(params, "WALL_RIM_SLOPE", ledge)
+    if rim == ledge:
+        return z
+    R_WALL, R_OUT = _outer_zones(params, R_BOWL)
+    if r <= R_WALL:
+        return z
+    q = max(_param(params, "WALL_PROFILE_EXP", 2.0), 1e-9)
+    W = max(R_OUT - R_WALL, 1e-9)
+    u = (r - R_WALL) / W
+    return z + (rim - ledge) * W * u ** (q + 1.0) / (q + 1.0)
 
 
 def surface_normal(x, y, params):
@@ -442,17 +498,34 @@ def dish_curvature(r, params):
     """d2z/dr2 of the stadium surface at radius r — the second derivative of
     dish_height, matching dish_slope term for term.
 
-    Only the constraint-derived normal force below consumes this. Inside the
-    centre dish z'(r) = TAN*(r/R)^EXP, so z'' = TAN*EXP*r^(EXP-1)/R^EXP; the
-    outer apron has constant slope, so z'' = 0 there (the kink at R_BOWL is
-    the same one dish_slope already has — a real crease in the modelled
-    surface, not an artefact of differentiating it). Box stadium: flat floor,
-    0 everywhere, same as dish_slope."""
+    The constraint-derived normal force (surface_load_factor) and the exact
+    constrained radial dynamics (surface_radial_accel) both consume this.
+    Inside the centre dish z'(r) = TAN*(r/R)^EXP, so z'' =
+    TAN*EXP*r^(EXP-1)/R^EXP; the outer apron has constant slope, so z'' = 0
+    there (the kink at R_BOWL is the same one dish_slope already has — a real
+    crease in the modelled surface, not an artefact of differentiating it);
+    the boundary wall band ramps and so has real curvature of its own — which
+    is exactly the term that makes a steep wall turn a fast top around
+    (see surface_radial_accel). Box stadium: flat floor, 0 everywhere, same as
+    dish_slope."""
     if _param(params, "STADIUM_SHAPE", "bowl") == "box":
         return 0.0
     R_BOWL = params.R_BOWL_MM
     if r > R_BOWL:
-        return 0.0
+        ledge = _param(params, "WALL_LEDGE_SLOPE", 0.15)
+        rim = _param(params, "WALL_RIM_SLOPE", ledge)
+        if rim == ledge:
+            return 0.0
+        R_WALL, R_OUT = _outer_zones(params, R_BOWL)
+        if r <= R_WALL:
+            return 0.0
+        q = max(_param(params, "WALL_PROFILE_EXP", 2.0), 1e-9)
+        W = max(R_OUT - R_WALL, 1e-9)
+        # Same apex-singularity convention as the centre dish below: q < 1
+        # makes u^(q-1) genuinely singular at the band's inner edge, which is
+        # a property of that surface. Floor u rather than invent a value.
+        u = max((r - R_WALL) / W, 1e-9)
+        return (rim - ledge) * q * u ** (q - 1.0) / W
     p = _param(params, "BOWL_PROFILE_EXP", 3.0)
     tan_w = _param(params, "BOWL_WALL_SLOPE", 0.9)
     if p == 0.0:
@@ -518,6 +591,78 @@ def surface_load_factor(b, params, vcx, vcy):
     v_phi = -vcx * ey + vcy * ex
     a_n = zpp * rdot * rdot + zp * v_phi * v_phi / r
     return max(0.0, 1.0 + a_n / G)
+
+
+def surface_radial_accel(r, rdot, v_phi, params):
+    """In-plane radial acceleration of a body CONSTRAINED to the stadium
+    surface z = h(r), in mm/s^2 (negative = inward). This is the whole of
+    step 2c's stadium channel.
+
+    Phase 2 (2026-08-05). The engine integrates position in the flat
+    horizontal plane, so everything the surface does to in-plane motion has
+    to arrive as an in-plane acceleration. The previous model supplied only
+    gravity's along-slope component, projected horizontally:
+
+        a_r = -g*h'/(1 + h'^2)              (SURFACE_CONSTRAINT = 0)
+
+    That is the right FORCE, but a constraint is not only a force. Working
+    the Lagrangian for a particle on a surface of revolution (coords r, phi;
+    T = m/2*[(1+h'^2)*rdot^2 + r^2*phidot^2], V = m*g*h):
+
+        (1+h'^2)*rddot + h'*h''*rdot^2 - r*phidot^2 + g*h' = 0
+      => rddot = [v_phi^2/r - g*h' - h'*h''*rdot^2] / (1 + h'^2)
+
+    Two terms were missing, and both are constraint effects rather than
+    forces. Subtracting the free-plane centripetal term v_phi^2/r that
+    Cartesian integration already supplies:
+
+        a_r = -[h'*(g + h''*rdot^2) + h'^2*v_phi^2/r] / (1 + h'^2)
+
+    Both vanish identically at h' = 0, so flat ground (the box stadium, the
+    bowl's exact centre) is untouched, and on the shallow centre dish
+    (h' <= 0.5) they are a ~20% correction. On a steep wall they decide
+    everything:
+
+      * the (1+h'^2) EFFECTIVE MASS on radial motion. A body climbing a steep
+        wall is mostly moving VERTICALLY; its horizontal coordinate barely
+        advances. Dropping this factor let the centripetal term push outward
+        at full strength against a gravity term that had been divided by it.
+      * the WALL-CURVATURE choke, -h'*h''*rdot^2. Radial speed carried into
+        a surface that is bending upward is spent turning.
+
+    Consequence, and the reason this is the Phase 2 rooting: a steady
+    circular orbit needs rdot = rddot = 0, i.e.
+
+        v_phi^2 / r = g * h'  =  g * tan(beta)
+
+    which is the textbook BANKED TURN. The previous model's balance was
+    v^2/r = g*sin(beta)*cos(beta), whose maximum over all slopes is g/2 —
+    the origin of the long-standing "sin*cos <= 0.5 caps containment for ANY
+    slope, so holding 3.6 m/s needs a 1.9 m stadium" conclusion in
+    docs/handoffs/2026-08-05-slope-contact-frame-measurements.md §3 and
+    docs/handoffs/2026-08-05-phase-1-normal-force-and-alignment.md §4. That
+    cap is an ARTEFACT of the dropped constraint factor, not physics:
+    g*tan(beta) is unbounded, so a near-vertical wall contains any speed (a
+    wall of death). Containment is a geometry problem after all.
+
+    Cross-check against Phase 1, which is independent code derived
+    independently: on the banked orbit above, surface_load_factor gives
+    load = 1 + h'*(g*h')/g = 1 + h'^2, so N = m*g*n_z*load =
+    m*g*sqrt(1+h'^2) = m*g/cos(beta) — the textbook banked-turn normal
+    force. Two formulas, one classical result. Gated as criterion 3.
+
+    Staged default-off (SURFACE_CONSTRAINT = 0) like SLOPE_CONTACT_FRAME /
+    LOAD_TRANSFER / C_ROLL / D_RIM_MM: at the default this returns the
+    previous expression verbatim."""
+    G = _param(params, "G_MM_S2", 9806.65)
+    zp = dish_slope(r, params)
+    if zp == 0.0:
+        return 0.0
+    if not _param(params, "SURFACE_CONSTRAINT", 0):
+        return -G * zp / (1.0 + zp * zp)
+    zpp = dish_curvature(r, params)
+    return -(zp * (G + zpp * rdot * rdot)
+             + zp * zp * v_phi * v_phi / max(r, 1e-9)) / (1.0 + zp * zp)
 
 
 def normal_force(b, params, vcx=0.0, vcy=0.0):
@@ -1298,16 +1443,52 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
     # Phase 1 (2026-08-05): constraint-derived normal force instead of the
     # quasi-static m*g*cos(slope) x contact_tilt_factor grip heuristic.
     LOAD_TRANSFER = bool(_param(params, "LOAD_TRANSFER", 0))
+    # Phase 2 (2026-08-05): exact constrained radial dynamics, and the
+    # surface substep gate it needs (see frame_n_sub).
+    SURFACE_CONSTRAINT = bool(_param(params, "SURFACE_CONSTRAINT", 0))
+    SURF_CURV_MAX_PER_SUB = _param(params, "SURF_CURV_MAX_PER_SUB", 0.001)
+    N_SUB_SURF_MAX = int(_param(params, "N_SUB_SURF_MAX", 4000))
 
     def frame_n_sub(live):
-        """Substeps for this frame: the looser of two independent gates.
+        """Substeps for this frame: the looser of three independent gates.
         Spin gate (rigidbody.py's Euler-equations stiffness, fires on spin
         magnitude ALONE — an isolated high-spin body gets refinement too,
-        unlike before) OR contact gate (contour-sampling aliasing, only
-        fires when some live pair could touch within the frame)."""
+        unlike before), SURFACE gate (below), OR contact gate (contour-
+        sampling aliasing, only fires when some live pair could touch
+        within the frame)."""
         spin_max = max((np.max(np.abs(b.omega_body)) for b in live), default=0.0)
         n_spin = int(math.ceil(DT * spin_max / ROT_CAP_RAD_SINGLE)) if spin_max > 0 else 1
         n_spin = max(n_sub_base, min(n_spin, N_SUB_SPIN_MAX))
+
+        # Surface gate (Phase 2, 2026-08-05). The exact constraint terms are
+        # VELOCITY-dependent, so unlike the old position-only gravity pull
+        # (which semi-implicit Euler integrates symplectically — measured
+        # energy drift 4e-4 over 4 s) they carry genuine first-order energy
+        # error, and it scales with how fast the surface bends underneath the
+        # body. Measured on a 83deg wall band: 14.2% energy loss per 4 s at
+        # the spin gate's own 2.08e-4 s substep, halving cleanly with each
+        # halving of dt. The loss direction is benign (an integrator that
+        # dissipates, never one that manufactures energy) but 14% is not a
+        # usable wall.
+        #
+        # Bound the CHANGE IN SURFACE SLOPE a body crosses per substep,
+        # |z''*rdot|*dt_sub, which is the stiffness that actually drives the
+        # error. Only active with SURFACE_CONSTRAINT on — with it off the
+        # in-plane pull is a pure position-dependent force with no z'' term
+        # at all, so the gate would be refining against a stiffness that is
+        # not there, and defaults stay bit-identical.
+        if SURFACE_CONSTRAINT:
+            rate = 0.0
+            for b in live:
+                r = math.hypot(b.x, b.y)
+                if r <= 1e-9:
+                    continue
+                rdot = ((b.vx_imp + b.vx_drv + b.vx_grv) * b.x
+                        + (b.vy_imp + b.vy_drv + b.vy_grv) * b.y) / r
+                rate = max(rate, abs(dish_curvature(r, params) * rdot))
+            if rate > 0.0:
+                n_surf = int(math.ceil(DT * rate / SURF_CURV_MAX_PER_SUB))
+                n_spin = max(n_spin, min(n_surf, N_SUB_SURF_MAX))
 
         gated = False
         for i in range(len(live)):
@@ -1596,10 +1777,12 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 b.vx_drv += dvx
                 b.vy_drv += dvy
 
-                # 2c. stadium: gravity's in-plane pull on the dish surface,
-                #     a_g = -G * z'/(1+z'^2) along e_r (the horizontal
-                #     projection of the along-slope component — correct on
-                #     the steep outer dish, ~ -G*z' when shallow). This is
+                # 2c. stadium: the surface constraint's in-plane radial
+                #     acceleration along e_r (see surface_radial_accel —
+                #     gravity's along-slope pull, plus, with
+                #     SURFACE_CONSTRAINT = 1, the radial effective mass and
+                #     wall-curvature terms that make a steep wall contain).
+                #     This is
                 #     what curves tangential speed into an orbit: a body
                 #     circling where v_tan^2/r = a_g stays. Phase B: applied
                 #     to the SAME grounded-velocity channel the friction
@@ -1621,10 +1804,18 @@ def simulate_battle(body_specs, params, t_max=None, out_path=None, t_start=0.0,
                 if not b.airborne:
                     r = math.hypot(b.x, b.y)
                     if r > 1e-9:
-                        zp = dish_slope(r, params)
-                        a_g = -G * zp / (1.0 + zp * zp)
-                        b.vx_drv += a_g * (b.x / r) * dt_sub
-                        b.vy_drv += a_g * (b.y / r) * dt_sub
+                        ex, ey = b.x / r, b.y / r
+                        # The constraint terms read the body's CURRENT total
+                        # in-plane velocity (2a/2b have already run this
+                        # substep), decomposed radial/tangential. With
+                        # SURFACE_CONSTRAINT = 0 neither is read and this is
+                        # dead arithmetic on the same expression as before.
+                        tvx = b.vx_imp + b.vx_drv + b.vx_grv
+                        tvy = b.vy_imp + b.vy_drv + b.vy_grv
+                        a_g = surface_radial_accel(
+                            r, tvx * ex + tvy * ey, -tvx * ey + tvy * ex, params)
+                        b.vx_drv += a_g * ex * dt_sub
+                        b.vy_drv += a_g * ey * dt_sub
                     b.vx_drv *= grv_decay
                     b.vy_drv *= grv_decay
 

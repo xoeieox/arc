@@ -173,6 +173,18 @@ PARAM_SPECS = [
        "with slope concentrated at the wall."),
     _p("WALL_LEDGE_SLOPE", "Stadium", 0.0, 0.5,
        "Slope of the strip past the rim (0 = flat catch strip)."),
+    _p("WALL_RIM_SLOPE", "Stadium", 0.0, 15.0,
+       "Steepness of the BOUNDARY WALL at the arena edge (dz/dr, so 1.0 = "
+       "45deg, 5.0 = 79deg, 10.0 = 84deg). The band from R_WALL_MM out to "
+       "R_OUT_MM ramps from the apron slope up to this. Equal to "
+       "WALL_LEDGE_SLOPE (the default) = no wall band at all, just the flat "
+       "strip and the K_WALL spring. Raise it to make the boundary a real "
+       "surface a top climbs and gets turned around by. Needs the exact "
+       "surface constraint to hold anything."),
+    _p("WALL_PROFILE_EXP", "Stadium", 0.5, 6.0,
+       "Shape of the wall band's ramp. 1 = a straight cone from apron slope "
+       "to rim slope; higher keeps the apron gentle further out and turns "
+       "the wall up sharply right at the boundary."),
     _p("K_GRV_DAMP", "Stadium", 0.0, 0.5,
        "Rolling resistance on dish-driven motion (1/s). Lower = orbits and "
        "radial surges persist longer."),
@@ -230,6 +242,7 @@ BLOCKLIST = {
     "K_DRAG", "K_PREC", "K_PREC_ANG", "K_ORBIT_DAMP", "SPIN_0_RPM",
     "X0_MM", "WOBBLE_FREQ_HZ",
     "SPIN_ROT_MAX_DEG_SINGLE", "N_SUB_SPIN_MAX",
+    "SURF_CURV_MAX_PER_SUB", "N_SUB_SURF_MAX",
 }
 
 
