@@ -166,10 +166,33 @@ actually sits in z — so the lever arm and the off-axis knock come from
 geometry. This depends on the `r_theta` height-variation work in §5.3, which
 is the cross-cutting item that feeds it.
 
-**Evidence needed:** what a hard hit looks like — rough knockback distance,
-how much rpm each side loses, and how often a hit genuinely knocks a top
-off-axis versus just shoving it (a fraction is enough: "maybe one hit in
-five").
+~~**Evidence needed:** what a hard hit looks like~~ — **SUPPLIED 2026-08-12**,
+see §6.5 and §9.
+
+**Measured 2026-08-12: off-axis recovery already costs rpm, and the effect is
+strongly tip-dependent.** Bench: identical launch into the reference stadium,
+all seven staged flags on, only `lean_deg` varied; spin lost over the first 6 s
+compared against the upright control.
+
+| tip | lean 10° | lean 25° | recovers? |
+|---|---|---|---|
+| needle | +31 rpm | +30 rpm | no — holds 24.8° → 24.2° |
+| ball | +255 rpm | +415 rpm | yes — 24.5° → 16.9° |
+| flat | +3685 rpm | +1157 rpm | yes — 24.0° → 8.2° |
+
+So the owner's "a top knocked off-axis eats rpm getting back upright" is
+**already emergent**, not a mechanism that needs building — Phase 3's job is to
+*gate* it, not create it. Three observations for whoever writes that gate:
+
+* **The needle does not right itself**, it holds its tilt and pays almost
+  nothing. That matches the owner's phrasing ("moves in circles *unless it can
+  right itself*") but should be checked against real needle behaviour before
+  being gated as correct.
+* **The flat's cost is non-monotone** — 10° costs 3.2× what 25° costs. That is
+  suspicious and wants explaining before it is gated; likely the shallow-tilt
+  case is being captured into a different contact regime rather than recovering.
+* **A 40° launch dies `topple` at t=0.00** for every tip. Whether that is a real
+  stability limit or a launch-validation artefact is untested.
 
 ---
 
@@ -243,11 +266,13 @@ calibration rig; ratios don't.
    code stays, `RAIL_R_MM = 0.0` (bit-identical off), never enabled in shipped
    defaults, never named in shipped code or copy. **Consequence for the
    roadmap:** the rail is no longer the answer to the outer-band park, so that
-   park needs a different one. *Hypothesis worth measuring first (not a fact):*
-   the outer-band trough at r≈167.5 is an artefact of the monotone-rising
-   reference config, and with the real topology of item 1 — crest at r=105, a
-   zone outside it draining outward to the perimeter wall — the trough may not
-   exist at all. Measure before building anything.
+   park needs a different one. ~~*Hypothesis:* the trough is an artefact of the
+   monotone-rising config and may not exist under the real topology.~~
+   **FALSIFIED the same day by measuring the surface** — see §7.8. The trough is
+   a real local basin *created by* the topology item 1 just confirmed, and it is
+   almost certainly why the real product puts a rail exactly there. The current
+   best candidate to replace it is Phase 4's wall rebound (§2), not a new
+   mechanism.
 3. ~~**The rattle**~~ — **ANSWERED 2026-08-12, and it redirects §5.1.** A flat
    bit rattles **on level ground**, when the top is balanced enough to sit
    relatively still; the frequency is high and scales with rpm and balance. **In
@@ -286,6 +311,29 @@ calibration rig; ratios don't.
    tilted one. That is a far stronger criterion than the one-sided "the park is
    correct" currently gated in `score_pocket.py` crit 4, and it wants the launch
    attitude DOF wired into that gate.
+
+   **Measured against the sim the same day** (reference stadium, all seven flags
+   on, rail off, 8000 rpm, gentle near-centre launch, 45 s):
+
+   | run | path | r_mean | v_mean |
+   |---|---|---|---|
+   | needle level | 2.50 m | 18.5 mm | 50 mm/s |
+   | needle tilted 20° | 1.09 m | 51.5 mm | 23 mm/s |
+   | ball level | 1.31 m | **166.7 mm** | 10 mm/s |
+   | ball tilted 20° | 6.21 m | 40.6 mm | 129 mm/s |
+
+   * **Ball tilted → slow circle about the centre: CONFIRMED**, and cleanly —
+     r_mean 40.6 mm at 129 mm/s, exactly the described behaviour.
+   * **Ball level → sits centre: MISS, and it is the §7.8 basin.** It drifts out
+     and parks at the wall base for the rest of the run. This is now the
+     clearest reproduction of the reopened outer-band park.
+   * **Needle**: circles near the centre in both cases, tighter when level.
+     Directionally reasonable, but not "stays put".
+   * **Methodology warning for whoever gates this:** azimuth advance about the
+     arena centre is a *bad* discriminator here — near the centre a body
+     sweeping millimetres racks up revolutions, so "circles tightly in place"
+     and "orbits the bowl" score alike. Use the radius of the circle walked plus
+     the drift of its centre, not revolutions about the origin.
 
 ---
 
@@ -397,6 +445,40 @@ the in-plane force budget (§7.2), not a missing pattern-generator.
 
 The rattle stays worth building for flat/level regions and as the anti-flush
 mechanism; it just is not blocking the flower.
+
+### 7.8 The outer-band trough is NOT a config artefact — it is the topology
+
+Recorded 2026-08-12, falsifying a hypothesis written the *same day* in §6.2
+(labelled as a hypothesis, measured before anything was built on it).
+
+The guess was that the r≈167 park spot was an artefact of the monotone-rising
+reference config and would dissolve under the owner's real topology. The
+opposite is true: **the real topology creates it.** Profiling the §8.4 reference
+surface (which already carries the now-confirmed negative ledge):
+
+| r mm | 0 | 105 | 165 | 182.5 |
+|---|---|---|---|---|
+| z mm | 0.00 | **15.00** (crest) | **7.80** (valley) | 76.40 (wall top) |
+
+A crest at r=105 with the zone outside it sloping *down* to meet a steep wall
+necessarily puts a **local minimum at the base of the wall** — here r=165,
+z=7.80, walled off from the centre by the 7.2 mm crest. It is a genuine basin: a
+body that ends up there cannot return to the bowl without climbing back over the
+lip. Confirmed behaviourally in the same session — a ball launched *level* near
+the centre drifts out and parks there at r_mean 166.7 mm, v_mean 10 mm/s, for
+the rest of a 45 s run.
+
+**This is very likely why the real product puts a rail exactly there.** The
+valley is inherent to the shape; the rail is the mechanism that stops tops
+settling in it. With the rail ruled out (§6.2), something else must do that job —
+and the leading candidate is not a new mechanism but **Phase 4's wall rebound**:
+the owner's "tops hit the walls, rebound and fall back into play" is precisely a
+body being returned from the wall band over the crest with real speed. Test that
+before designing anything bespoke.
+
+**Open question for the incoming 3D scan:** does the real outer zone meet the
+wall in a sharp valley, or is the transition rounded/filleted? The basin's depth
+and sharpness decide how much rebound speed is needed to escape it.
 
 ---
 
