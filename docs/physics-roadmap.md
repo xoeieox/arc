@@ -7,7 +7,12 @@ than deleting them. The point is that a fresh session can read this one file
 and know what is true, what is next, and what has already been tried and
 failed.
 
-**Last edited:** 2026-08-06, after Phase P (pocket park diagnosed + broken, return rail built) — see §2.
+**Last edited:** 2026-08-12, after a major owner-evidence drop closing four of
+six §6 requests. Two consequences that outrank everything else: the §2 blocker
+is now **confirmed against reality** (real tops fly across the stadium, strike
+the perimeter wall and fall back into play), and **the return rail is out of
+scope** by owner decision (§6.2) — so it is no longer the answer to the
+outer-band park. Previous edit 2026-08-06, after Phase P.
 
 ---
 
@@ -36,7 +41,7 @@ doc in `docs/`, a handoff in `docs/handoffs/`, and an entry here.
 | **1 — spin-axis alignment + a real normal force** | **LANDED** 2026-08-05. Normal force rooted in the surface constraint. Alignment **falsified** (§7.1) and `contact_tilt_factor` retired. Launch attitude DOF added. | `score_alignment.py` 7/7 |
 | **2 — stadium as geometry, not a spring** | **LANDED** 2026-08-05, *first item only*. Exact constrained radial dynamics; boundary wall is a real surface; ring-out is emergent overshoot. The `g/2` containment ceiling **falsified** (§7.3). Zone sizing and the return rail deferred — see 2b/2c. | `score_stadium_geometry.py` 7/7 |
 | **2b — size the three zones** | **DERIVED, not landed.** Owner supplied reference dimensions 2026-08-05; §8 has the mapping and a measured candidate config. Cannot be validated behaviourally or made default until Phase P — see §8.4. | — |
-| **2c — the return rail** | **LANDED** 2026-08-06. §6.2 answered by the same-day patent research pass (the rail genuinely ACCELERATES — toothed rack meshing the bits' perimeter gear teeth); built as the dissipative mesh constraint `g = v_t + rho*w3`, default-off (`RAIL_R_MM = 0`). Anchored at 8000 rpm; >8k blocked on §2's airborne-wall gap. | `score_pocket.py` crit 2 |
+| **2c — the return rail** | **BUILT 2026-08-06, then RULED OUT OF SCOPE by the owner 2026-08-12** on IP-caution grounds (§6.2). Code stays, `RAIL_R_MM = 0.0`, never shipped-on, never named in shipped copy. **It is no longer the answer to the outer-band park** — that reopens, see §2. | `score_pocket.py` crit 2 (kept; gates the mechanism, not its shipping) |
 | **P — the pocket park** | **LANDED** 2026-08-06 (diagnosis + first-stage fix). Mechanism measured: zero-slip rolling-cone whirl + the floor-side traverse brake overcharge. `C_ROLL_T` split (staged 0.005) + the rail break it: ball 0.83 → 0.00 parked-while-spinning, flat runs 14-19 m with owner-band lives, needle correctly anchors the centre. Residual (flower, >8k rail regime) moves to Phase 4 — see §2. | `score_pocket.py` 7/7 |
 | **F — the flip** *(see §3)* | **NOT STARTED.** Now seven staged values, one re-anchor job. Gates Phase 3 and 5. | — |
 | **3 — recoil from geometry** | **NOT STARTED**, blocked on F by design. | — |
@@ -89,6 +94,17 @@ replaces every prior framing of the pocket park:
   built same day) breaks it: ball 0.83 → 0.00 parked-while-spinning frames,
   27 m rail ride, honest sleep_out at 22.4 s. The centre-pocket park for
   needle/ball is CORRECT stamina behaviour and stays.
+
+**Amended 2026-08-12 by owner evidence.** Two changes to the above. First, the
+rail is **out of scope** (§6.2), so the outer-band park no longer has a shipped
+answer — but before building a replacement, measure whether the trough even
+survives the corrected stadium topology (crest at r=105 with the zone outside it
+draining outward, §6.1), because the r≈167.5 trough may be an artefact of the
+monotone-rising config. Second, and more important, the blocker below is now
+**confirmed against reality**: real tops *are* hit across the stadium, *do*
+strike the walls surrounding the floor, and *do* rebound and fall back into play
+(§9). The fix is not merely "stop bodies escaping mid-air" — the rebound-and-
+return path is itself the behaviour to reproduce.
 
 **What blocks everything now: airborne bodies ignore the wall.** Traced
 frame-by-frame: a fast body comes off the wall-band crest, the surface drops
@@ -213,31 +229,63 @@ observations** — "20-45 s on a balanced combo" and "flat should flower,
 needle and ball shouldn't" both became criteria directly. Absolutes need a
 calibration rig; ratios don't.
 
-1. ~~**Stadium dimensions**~~ — **ANSWERED 2026-08-05.** See §8. One yes/no
-   follow-up remains and it is the highest-value question on this list:
-   **outside the ridge, is the surface level with the ridge crest, or does it
-   sit lower?** Measured, that single bit swings the flat bit's path length
-   from 1.3 m to 9.9 m (§8.3). Depth turned out *not* to matter (§8.2), so it
-   is no longer being asked for.
-2. ~~**The return rail**~~ — **ANSWERED 2026-08-06** by the patent/
-   terminology research pass (`arc_designer/docs`, same day): the rail is a
-   toothed rack on the wall's inner face, every bit carries perimeter gear
-   teeth, and their meshing genuinely ACCELERATES the top (spin converted to
-   travel, rack-and-pinion). Built same day (roadmap 2c, `score_pocket.py`).
-   One follow-up worth a yes/no: is the effective gear radius ~5 mm
-   (`RAIL_GEAR_R_MM`'s current value), i.e. does a dash at 8000 rpm reach
-   roughly 4 m/s, or is the real mesh slower?
-3. **The rattle** (§5.1, and possibly §2). Does a flat bit visibly rattle
-   while it runs — buzz-in-place, or travel? Do tops visibly leave the ground?
-4. **Floor friction** (§5.2, and it bears on whether §2's drive ceiling is
-   `a_c` or `μ`). Roughly how much slower is a top on a scuffed/grippy
-   stadium than a slick one? A ratio is enough.
-5. **Hard hits** (§4). Rough knockback distance, rpm lost per side, and how
-   often a hit genuinely knocks a top off-axis versus just shoving it.
-6. **Do needle and ball actually travel?** (§2, and it decides whether the
-   pocket park is a bug or reality). In a real stadium, does a needle bit
-   wander, or does it genuinely sit near where it lands? This one observation
-   would settle whether Phase P is a fix or a re-gating.
+1. ~~**Stadium dimensions**~~ — **ANSWERED 2026-08-05 (sizing) and 2026-08-12
+   (the crest question).** See §8. The outstanding yes/no is closed: the crest
+   *is* the raised lip at the bowl rim, and **the outer zone sits BELOW it** —
+   "the outside slope is a gentle slope [up] to that crest". That is the
+   favourable branch of §8.3 (negative `WALL_LEDGE_SLOPE`; 9.9 m flat-bit path
+   vs 1.3 m level, **7.6x**). The sign is settled; the *magnitude* of the drop
+   is not, and a **3D scan of a reference stadium is coming** which will supply
+   it along with the lip's rounding. Depth turned out not to matter (§8.2).
+2. ~~**The return rail**~~ — **OUT OF SCOPE, owner decision 2026-08-12.** The
+   mechanism was researched and built (2c, `score_pocket.py` crit 2) but the
+   owner has ruled out recreating it on IP-caution grounds. **Disposition:** the
+   code stays, `RAIL_R_MM = 0.0` (bit-identical off), never enabled in shipped
+   defaults, never named in shipped code or copy. **Consequence for the
+   roadmap:** the rail is no longer the answer to the outer-band park, so that
+   park needs a different one. *Hypothesis worth measuring first (not a fact):*
+   the outer-band trough at r≈167.5 is an artefact of the monotone-rising
+   reference config, and with the real topology of item 1 — crest at r=105, a
+   zone outside it draining outward to the perimeter wall — the trough may not
+   exist at all. Measure before building anything.
+3. ~~**The rattle**~~ — **ANSWERED 2026-08-12, and it redirects §5.1.** A flat
+   bit rattles **on level ground**, when the top is balanced enough to sit
+   relatively still; the frequency is high and scales with rpm and balance. **In
+   a stadium it does not**: the surfaces are sloped enough that it rides its
+   edge almost exclusively and is always moving. So the rattle is not a
+   stadium-condition phenomenon and **cannot be the flower's mechanism** — see
+   §7.7. It remains real physics worth having for flat/level regions, but it
+   drops out of the flower's critical path.
+4. **Floor friction** — **asked, no ratio available.** The effect is real and
+   the owner is confident of it (clean vs dusty, new vs worn/scuffed) but has no
+   number. Stays a free constant for the Phase 5 fit (`MU_TIP_SCALE`); do not
+   re-ask, measure it in the rig instead.
+5. ~~**Hard hits**~~ — **ANSWERED 2026-08-12**, richly, and one part of the
+   answer confirms §2's blocker against reality. See §9 for the five facts it
+   established; the load-bearing ones are that knockback reach is
+   **rpm-dependent** (at high rpm tops are hit across the stadium into the
+   perimeter walls, rebound, and fall back into play; once rpm calms, hits
+   recoil within bounds without reaching the walls), that hard hits are common
+   **even on relatively smooth blades**, and that **off-axis recovery costs
+   rpm** — a top knocked off-axis enters a recovery posture and eats spin
+   getting back upright. That last one is directly gateable and is Phase 3's
+   best criterion.
+6. ~~**Do needle and ball actually travel?**~~ — **ANSWERED 2026-08-12, and the
+   answer is two-sided, not "the park is correct".** The controlling variable is
+   **launch tilt** — the DOF Phase 1 landed on 2026-08-05, independently named
+   by the owner as the thing that decides the outcome. Observed:
+   * both travel a bit initially, on whatever motion the launch imparts;
+   * **needle** stabilizes and stays upright *if not knocked off-axis*; once off
+     axis it precesses and travels in small circles, and moves in circles until
+     it either rights itself and stays put or dies;
+   * **ball travels more than needle**, and depends on initial tilt: launched
+     level it can sit centre like a needle; launched tilted it calms down but
+     keeps a **slow circle around the bowl centre**.
+
+   So the centre-pocket park is correct **for a level launch** and wrong for a
+   tilted one. That is a far stronger criterion than the one-sided "the park is
+   correct" currently gated in `score_pocket.py` crit 4, and it wants the launch
+   attitude DOF wired into that gate.
 
 ---
 
@@ -328,6 +376,28 @@ so they are not retried:
 * **Raising `WALL_CLIMB_MM_S` changes nothing** — the strike does fire; the
   top left because past `R_BOWL` there was no restoring force at all.
 
+### 7.7 The rattle is NOT the flower's mechanism (owner testimony, 2026-08-12)
+
+**Basis: owner observation, not a measurement** — recorded here anyway because
+it removes a mechanism from a critical path that two handoffs put it on.
+
+Both §2 and §5.1 named the spinning-coin rattle as "the candidate mechanism for
+the flower". It cannot be: the rattle is a **level-ground** phenomenon, occurring
+when a balanced top sits relatively still, and **in a stadium it does not
+happen** — the slope keeps a flat bit riding its edge and moving continuously.
+A mechanism that does not occur under stadium conditions cannot draw a pattern
+the top traces in the stadium.
+
+The better candidate is now the one the owner described for needle and ball in
+§6.6 and Phase 1 predicted independently: **a drive direction that rotates with
+the top's own precession.** Small-scale it is the slow circle a tilted ball
+walks around the bowl centre; the flower should be the same mechanism at orbit
+scale. Phase 1 already established the other half — what *erases* the pattern is
+the in-plane force budget (§7.2), not a missing pattern-generator.
+
+The rattle stays worth building for flat/level regions and as the anti-flush
+mechanism; it just is not blocking the flower.
+
 ---
 
 ## 8. Reference stadium sizing (owner-supplied, 2026-08-05)
@@ -363,6 +433,14 @@ slope, `BOWL_WALL_SLOPE` 0.50 at `BOWL_PROFILE_EXP` 2.5) is a reasonable
 placeholder and does not need measuring.
 
 ### 8.3 What DOES matter: is the outer zone below the ridge crest?
+
+**ANSWERED 2026-08-12: yes, it sits below.** The owner confirms the crest is the
+bowl's raised lip (the feature that helps keep tops in the bowl) and that the
+zone outside it is a gentle slope rising to meet it. So the sign is settled —
+`WALL_LEDGE_SLOPE` is **negative**, the 9.9 m / 2469 mm/s branch below. The
+magnitude of the drop is still unmeasured and is coming from a 3D scan. Note the
+model puts a slope discontinuity at the crest where a real lip is rounded; the
+scan will show whether that matters.
 
 The current three-zone model rises monotonically. A *ridge* is a crest — the
 surface goes back down outside it — which is representable as a **negative**
@@ -436,3 +514,33 @@ be the better answer than steeper banking), then flip (§3).**
 * **Every staged mechanism is default-off and bit-identical at defaults.**
   Any new one should be too — it is what has let 19 gates stay green through
   five landings of genuinely new physics.
+
+### Added 2026-08-12 from the owner evidence drop
+
+* **The crest is the bowl's raised lip, and the zone outside it sits lower**,
+  sloping gently up to meet it. The lip is what helps keep tops in the bowl.
+  Model-wise this is a negative `WALL_LEDGE_SLOPE` and it is the 7.6x branch
+  (§8.3). A 3D scan is coming for the magnitude.
+* **Airborne bodies striking the perimeter wall and falling back into play is
+  REAL** — "tops will be hit across the stadium and impact the walls
+  surrounding the stadium floor where they'll rebound and fall back into play".
+  §2's blocker is a genuine bug measured against reality, not a modelling
+  choice, and the rebound-and-return path is the behaviour to reproduce.
+* **Knockback reach is rpm-dependent.** High rpm: hits carry tops across the
+  stadium into the walls. Low rpm: hits recoil a top within stadium bounds
+  without reaching the walls, and knockouts become less common but still happen
+  on lucky geometry — *which side of which blade* contacts. That last clause
+  supports contour-dependent collision and argues against averaging it away.
+* **Hard hits are common even on relatively smooth-ish blades.** Knockback must
+  not require lobes to be significant — bears directly on `K_LOBE_REST` /
+  `K_LOBE_SPIN` being the dominant term.
+* **Off-axis recovery costs rpm.** A hit often knocks a top off-axis into a
+  recovery posture, and it *eats rpm* getting back to a stable upright. The sim
+  has the transverse angular impulse (rigid-body port Phase 1c) and a righting
+  torque; whether recovery actually drains spin is untested. Directly gateable,
+  and the best criterion Phase 3 has.
+* **Launch tilt is a first-class behavioural variable, not a detail.** It
+  decides whether a ball parks centre or walks a slow circle (§6.6). Phase 1's
+  launch attitude DOF is therefore load-bearing and belongs in the gates.
+* **The rattle happens on level ground, not in the stadium** (§6.3, §7.7).
+* **The return rail is out of scope** (§6.2). Built, gated, staying off.
