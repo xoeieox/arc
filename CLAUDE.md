@@ -60,7 +60,7 @@ in-repo path) in any UI copy, code, or commit history that ships. Arc only knows
 external registry is future Inertia-platform work, not this repo's job. This is a
 deliberate IP boundary, not a missing feature: Inertia never distributes, hosts, or
 touches any specific third-party design, so a community member who wants to battle
-Beyblade-adjacent homages loads their own files locally and Inertia is never in that
+battling-top-adjacent homages loads their own files locally and Inertia is never in that
 chain. `Community Designs/` in this repo is a **local, gitignored dev/test corpus** (real
 community-contributed STLs spanning a wide range of geometry) for exercising
 `analyze.py`/`precompute.py` during development and validating Units 2-4 across variety —
@@ -69,14 +69,14 @@ Tier-0 table below, or a future Reference-B `r_env` fixture) are fine — they'r
 precomputed numbers, not the original mesh, and existing reference names (PagodaCalm, THE
 FIST) are original community-designer names, not trademarked product names. The one hard
 line: never check in or ship anything that names the actual trademarked product line
-(e.g. no "Beyblade", "Burst Evolution", "MFB" strings in shipped code/copy/filenames).
+(e.g. no "battling-top", "Burst Evolution", "MFB" strings in shipped code/copy/filenames).
 
 Same rule applies to `Calibration Data/` (also local, gitignored) — real measured
 friction/inertia/collision data contributed by community collaborator SwitchPro, pulled
 from their live spreadsheet. Unlike `Community Designs/`, this data's cell *contents*
-(not just filenames) are full of real third-party names — actual Beyblade part names AND
-licensed-crossover character names (Marvel, etc.) AND manufacturer brand names (Takara
-Tomy / "TT", Hasbro). Treat every one of those strings the same as "Beyblade" itself:
+(not just filenames) are full of real third-party names — actual battling-top part names AND
+licensed-crossover character names (licensed character names) AND manufacturer brand names (Takara
+Tomy / "TT", Hasbro). Treat every one of those strings the same as the franchise name itself:
 fine to read/compute against locally, never to surface in shipped code, UI copy, logs, or
 commit messages. See `Calibration Data/SwitchPro/README.md` for what each sheet is for.
 
@@ -218,7 +218,7 @@ first (`numpy`, `trimesh`, `matplotlib`).
    drive dials must beat default travel by >=1.10x incl. late-life). Docs:
    `docs/tuning-acceptance-criteria.md`, `docs/tuning-guide.md` (the tuner handoff).
    Ratchet side/core composability LANDED 2026-07-06 (`sim/score_builder.py`
-   still 5/5, no regression): the real "Beyblade X STL" ratchet pool ships each
+   still 5/5, no regression): the real "X-series STL" ratchet pool ships each
    numbered tooth-pattern side (0-9) and each height-code core (50/60/70/80,
    taller code = taller core) as separate physical meshes, concentric at the
    same CAD origin (verified: no per-part alignment needed, matches the
@@ -289,7 +289,7 @@ first (`numpy`, `trimesh`, `matplotlib`).
    Testing-QoL pass + pooled-combo fix LANDED 2026-07-09 (all 12 gates green;
    Godot hot-seat/solo/CPU autopilot smoke all OK), per direct owner request:
    (E) **combo building fixed** for raw category-pool drops (the local
-   `Beyblade X STL/` `.obj` corpus) — the `.obj->.stl` conversion was never
+   `X-series STL/` `.obj` corpus) — the `.obj->.stl` conversion was never
    broken; the pooled parts are each exported in their OWN print frame (a blade
    sitting ~1780mm off in Z from the bit/ratchet), so mixing them failed the
    shared-origin assembly check. `combo.align_pool_stack` (called in

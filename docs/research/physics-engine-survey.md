@@ -91,12 +91,12 @@ not single-player games.
 
 **[BattleBeyz](https://github.com/TheRickyZhang/BattleBeyz) is the single most relevant
 find in this research.** Confirmed (3-0), verified against the actual `CMakeLists.txt`: a
-from-scratch C++ Beyblade-style physics game with **zero external physics libraries** — no
+from-scratch C++ battling-top-style physics game with **zero external physics libraries** — no
 Bullet, no PhysX, no engine rigid-body solver. This independently validates Arc's exact
 architectural bet ("Python handles ALL physics, no game-engine physics"). Worth a direct
 code read before designing Unit 2's collision model.
 
-**[World Beyblade Organization forum](https://worldbeyblade.org/Thread-Physics-of-Spins-Stealing)**
+**[World battling-top Organization forum](https://worldbeyblade.org/Thread-Physics-of-Spins-Stealing)**
 has a community "gear-meshing" model for spin-steal: opposite-spinning tops' contact points
 behave like meshing gears, transferring momentum from the faster to the slower spinner.
 This is the only source addressing spin-steal mechanics directly — useful as a design
@@ -152,7 +152,7 @@ real, but generalized beyond what the source supports:
 | [arXiv 1901.01439 — Wobble damping](https://arxiv.org/pdf/1901.01439) | primary | failure modes / stability |
 | [arXiv physics/0507198 — Tippe Top gyroscopic balance](https://arxiv.org/pdf/physics/0507198) | primary | failure modes / stability |
 | [Box2D/Box3D announcement post](https://box2d.org/posts/2026/06/announcing-box3d/) | primary | open-source reference impl |
-| [World Beyblade Organization forum](https://worldbeyblade.org/Thread-Physics-of-Spins-Stealing) | forum | contact mechanics |
+| [World battling-top Organization forum](https://worldbeyblade.org/Thread-Physics-of-Spins-Stealing) | forum | contact mechanics |
 | [arXiv 2007.12713 — 3D friction loads](https://arxiv.org/pdf/2007.12713) | primary | contact mechanics |
 
 Excluded (returned zero usable claims, rated unreliable): `iopscience.iop.org/article/10.1088/1361-6404/ab9930/meta`, `beyblade.fandom.com/wiki/Spin_Absorption`.

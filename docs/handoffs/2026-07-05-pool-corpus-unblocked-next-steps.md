@@ -14,17 +14,17 @@ recognized) are fixed:
 - `sim/import_pool_corpus.py` (new) converts a category-pool corpus (flat `Blade/`,
   `Ratchet/`, `Bit/` dirs, parts pooled across designs rather than bundled per-design) into
   Arc's mm / Z-spin-axis STL convention. It fixes three real issues found in
-  `Beyblade X STL/` specifically: a Y-up axis convention (source's thin/spin axis was Y,
+  `X-series STL/` specifically: a Y-up axis convention (source's thin/spin axis was Y,
   not Z — corrected with a proper 90 deg rotation about X, no mirroring), a ~100x unit
   scale mismatch (raw coords were in some non-mm unit; confirmed by cross-checking that
   bit/ratchet/blade diameters nest together sensibly only at that scale), and a material
   tag that lives in the OBJ's internal `g Blade_metal` group name rather than the filename
   — `sim/analyze.py`'s material inference is filename-only, so a naive rename silently
   undercounted mass by >2x in a test build (16.8g -> 40.2g once fixed) before this was
-  caught. Run it with `--source "Beyblade X STL" --dest "Beyblade X STL/_normalized"
+  caught. Run it with `--source "X-series STL" --dest "X-series STL/_normalized"
   --scale 100.0 --y-up` to reproduce the normalized corpus (gitignored, not checked in).
 - `sim/combo.py`'s `scan()` now recognizes this pool layout natively (see
-  `_scan_pool_layer`), so `python sim/combo.py scan --corpus "Beyblade X STL/_normalized"`
+  `_scan_pool_layer`), so `python sim/combo.py scan --corpus "X-series STL/_normalized"`
   plus the existing `list`/`build` commands work against it unmodified.
 - Validated: 57 of 59 blade designs, and 45 of 47 bits, freely combine with the shared
   bit/ratchet pool through the *existing, unmodified* assembly validator. Two blade
@@ -37,7 +37,7 @@ recognized) are fixed:
 
 Blocker #3 from the prior doc — no calibration target for `tip_bite`/`K_TIP_BITE` — is
 still open, unchanged. The bit-code cross-reference between `Calibration Data/SwitchPro/`
-CSVs and `Beyblade X STL/Bit/` filenames also still needs verification against an
+CSVs and `X-series STL/Bit/` filenames also still needs verification against an
 authoritative source, not name-similarity alone (also unchanged from the prior doc).
 
 ## Highest-impact next work, in order

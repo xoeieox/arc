@@ -8,7 +8,7 @@ Written 2026-07-06 (Sonnet session, Mac side) for Fable 5. Read alongside `CLAUD
 
 Erah wants the sim to eventually release supporting **0-20,000 rpm** launches, matching
 the real range they're targeting for the Catalyst/E-Drive launcher project (competitive
-Beyblade X play runs 8-10k rpm routinely, 14k with practice — the sim's own
+X-series play runs 8-10k rpm routinely, 14k with practice — the sim's own
 `CPU_LAUNCH_RANGES["spin_rpm"]` in `sim/builder.py:43-48` only spans 2200-4200 today, so
 this is a real gap, not a hypothetical one). Two intertwined problems surfaced while
 chasing that:
@@ -19,7 +19,7 @@ chasing that:
 not a bug — at the 3000 rpm reference launches Units 1-4 were tuned against.** Controlled
 phase sweeps (same launch geometry, sweeping each body's initial rotation) on two
 independent design pairs (PagodaCalm/THE FIST, and a freshly-built Dran Buster 1 Flat /
-Impact Drake 3 Level combo from `Beyblade X STL/`) both show impulse swinging ~3x
+an X-series level combo from `X-series STL/`) both show impulse swinging ~3x
 (CV≈0.4-0.5) purely from which part of each top's lobed contour happens to be facing the
 other at the instant of contact — `sim/battle.py:236-267`'s `phi`/`e_eff` restitution
 bonus is geometry-driven, not RPM-driven. Not actionable, just confirms the model isn't

@@ -58,7 +58,7 @@ push past it.
   explicitly logged as 1+ year, back-pocket vision; the current product is scoped as a
   single flagship mode, not a multi-mode sandbox yet.
 - **Bundling or shipping any 3D design file or third-party calibration data**, or
-  referencing a specific trademarked product/brand/character name (e.g. "Beyblade",
+  referencing a specific trademarked product/brand/character name (e.g. "battling-top",
   "Burst Evolution", "MFB", any Marvel character name, "Takara Tomy"/"TT", "Hasbro")
   anywhere in code, UI copy, filenames, or commit history that ships — see CLAUDE.md's
   "zero bundled top designs" invariant. `Community Designs/` and `Calibration Data/`

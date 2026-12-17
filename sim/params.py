@@ -486,7 +486,7 @@ K_VKICK_WALL = 6.0         # wall-strike vertical-kick gain, same form as
                            # (multi-frame) hop on that same canonical strike.
 
 # Quake bit (Phase 3, 2026-07-13; battle.py only; gate: sim/score_quake.py).
-# A real Beyblade-community bit type designed to induce erratic, unpredictable
+# A real battling-top community bit type designed to induce erratic, unpredictable
 # hopping under spin — unlike K_VKICK/K_VKICK_WALL (impulse-triggered, off a
 # real collision/wall event), quake is SELF-triggered: a deterministic
 # pseudo-random per-frame check (battle.py's _quake_phase, salted per body,

@@ -57,3 +57,9 @@ Every unit has an objective, anti-gameable, headless gate — all currently PASS
 ```
 
 Built combos are ordinary folders — point the game's folder picker at them.
+
+## Take it and run with it
+
+If you want to take this and do it up - fork it, fold it into your own tool,
+ship a version of your own - please do. That is the whole point of it being
+public. MIT-licensed; attribution welcome, never required.

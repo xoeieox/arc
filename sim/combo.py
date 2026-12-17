@@ -2,7 +2,7 @@
 design corpus (dev-time, gitignored — nothing here ships, per the
 zero-bundled-designs invariant).
 
-The corpus convention this exploits (verified across the CrazyAries corpus):
+The corpus convention this exploits (verified across the X-series-drop corpus):
 every design keeps its parts in a shared CAD frame — blades XY-centered around
 the spin axis spanning roughly z=[-3..14]mm, bits XY-centered with the tip
 near z=0 and the shaft running up through the blade to z≈29.8. Because the
@@ -21,7 +21,7 @@ Usage:
                               --name MyCombo [--out-root runtime/combos]
 
 `scan --corpus <folder>` also accepts a raw category-pool corpus straight off
-disk (e.g. a real "Beyblade X STL" drop: top-level Blade/Ratchet/Bit dirs of
+disk (e.g. a real "X-series STL" drop: top-level Blade/Ratchet/Bit dirs of
 hobbyist CAD exports) — if those dirs still hold .obj rather than .stl, scan
 auto-normalizes them via sim/import_pool_corpus.py into <corpus>/_normalized
 (mm units, Z spin axis) before cataloging, so pointing at the folder Dustin
@@ -56,7 +56,7 @@ CATALOG_PATH = os.path.join(REPO, "runtime", "part_catalog.json")
 
 # Pooled-corpus assembly (2026-07-09). Community-Designs parts share one CAD
 # frame (see module docstring), so a combo is a plain file union — no per-part
-# alignment. A raw category-pool drop (Beyblade X: separate Blade/Ratchet/Bit
+# alignment. A raw category-pool drop (X-series: separate Blade/Ratchet/Bit
 # folders) breaks that assumption: each category was exported in its OWN frame,
 # so a mix-and-match blade can sit ~1780mm off in Z from the bit/ratchet. That
 # is not a shared origin, and analyze.py's off-axis validation (correctly)
@@ -149,13 +149,13 @@ def _stl_meta(path):
 
 
 def _ensure_stl_pool(corpus_root, scale=100.0, y_up=True):
-    """A raw pool corpus (e.g. the real "Beyblade X STL" drop) keeps its
+    """A raw pool corpus (e.g. the real "X-series STL" drop) keeps its
     Blade/Ratchet/Bit dirs as hobbyist CAD exports (.obj, wrong unit scale,
     often Y-up) rather than ready-to-simulate STL. Auto-normalize such a
     corpus via sim/import_pool_corpus.py into <corpus_root>/_normalized
     (mm units, Z spin axis, material tags preserved) and return that dir;
     an already-STL corpus (or one with no top-level Blade/Ratchet/Bit at
-    all, e.g. CrazyAries) passes through untouched. Idempotent: skips
+    all, e.g. X-series-drop) passes through untouched. Idempotent: skips
     re-converting any category whose normalized output already exists, so
     repeat scans of an already-normalized corpus cost nothing."""
     cats = [c for c in ("Blade", "Ratchet", "Bit")
@@ -197,7 +197,7 @@ _STRIP_MATERIAL_TAG_RE = re.compile(r"_metal$", re.IGNORECASE)
 
 
 def _scan_ratchet_side_core_pairs(root):
-    """Real Beyblade X ratchets ship as two independently swappable pieces:
+    """Real X-series ratchets ship as two independently swappable pieces:
     a single-digit 'side' (the tooth/lobe pattern bare-numbered 0-9, e.g.
     "4.stl") and a two-digit-or-more 'core' insert whose number is the
     corpus's own height code (e.g. "50.stl"/"60.stl"/"70.stl"/"80.stl" —
@@ -599,7 +599,7 @@ def main():
     p_scan.add_argument("--corpus", default=os.path.join(REPO, "Community Designs"))
     p_scan.add_argument("--pool-scale", type=float, default=100.0,
                         help="unit scale applied when auto-normalizing a raw "
-                             "OBJ pool corpus (e.g. the real 'Beyblade X STL' "
+                             "OBJ pool corpus (e.g. the real 'X-series STL' "
                              "drop) — ignored for already-STL corpora")
     p_scan.add_argument("--pool-y-up", action=argparse.BooleanOptionalAction,
                         default=True,

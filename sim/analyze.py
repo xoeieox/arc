@@ -63,7 +63,7 @@ BIT_TIP_MAP = {
     "rf": "rubber", "rubberflat": "rubber", "rubber": "rubber",
     # Quake keyword guesses (added 2026-07-13, Phase 3 of the tip-contact-
     # realism/vertical-DOF/quake-bit initiative) — pending verification
-    # against real Beyblade-X community naming, not urgent (see MU_TIP_MAP
+    # against real X-series community naming, not urgent (see MU_TIP_MAP
     # below for why).
     "quake": "quake", "vibrate": "quake", "wobble": "quake", "hop": "quake",
 }
@@ -73,7 +73,7 @@ BIT_TIP_MAP = {
 # data itself. "unknown" gets the mid tier via the geometric fallback below.
 # quake defaults to flat's friction — the quake EFFECT (erratic hopping) is
 # driven entirely by battle.py's tip_type=="quake" gated mechanism, not by
-# an unusual raw mu_tip; not yet verified against real Beyblade-X community
+# an unusual raw mu_tip; not yet verified against real X-series community
 # naming conventions (a pending verification, not a blocker — the mechanism
 # is fully testable via synthetic bit_tip="quake" overrides with zero
 # dependency on any real STL matching this keyword list).

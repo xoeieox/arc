@@ -370,7 +370,7 @@ de-risk this model before committing to it further.
   (Bullet/PhysX/Jolt/etc.) is a legitimate, precedented approach for this genre — engine
   solvers generally don't simulate gyroscopic precession out of the box anyway.
   [BattleBeyz](https://github.com/TheRickyZhang/BattleBeyz) is a real, public,
-  from-scratch C++ Beyblade-style physics game with zero external physics libraries
+  from-scratch C++ battling-top-style physics game with zero external physics libraries
   (verified against its build config) — independent confirmation this bet is sound.
 - Separating physics into a headless step that produces an intermediate data structure,
   which a renderer consumes without ever touching physics state, mirrors MuJoCo's own

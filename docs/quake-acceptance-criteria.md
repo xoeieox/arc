@@ -10,7 +10,7 @@ the contract.
 Direct playtest feedback on the tip-drive/airtime work: "the 'quake' bit is
 specifically designed to induce jumping and erratic behavior (which I see
 in the animation, but not in the physics)." The quake bit — a real
-Beyblade-community bit type — had zero representation anywhere in the
+battling-top community bit type — had zero representation anywhere in the
 codebase before this phase: no keyword classification, no distinct
 mechanism, nothing.
 

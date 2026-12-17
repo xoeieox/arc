@@ -32,7 +32,7 @@ def _load(name):
 
 render_card_mod = _load("render_card")
 
-REF_A = os.path.join(REPO, "Community Designs", "CrazyAries", "Beyblade X",
+REF_A = os.path.join(REPO, "Community Designs", "X-series-drop", "X-series",
                      "Original", "Architecture", "PagodaCalm")
 REF_B = os.path.join(REPO, "Community Designs", "Leftburst", "THE FIST")
 # Tier-0 masses (CLAUDE.md reference table; Reference B = 3-part derivation)

@@ -1,4 +1,4 @@
-# Handoff — SwitchPro/Beyblade-X-STL calibration pass (next objective)
+# Handoff — SwitchPro/X-series-STL calibration pass (next objective)
 
 Written 2026-07-05 (Sonnet session, Mac side) for Fable 5. Read alongside `CLAUDE.md`,
 `docs/playable-state-scope.md`, and this session's landed work: commit `8bb6fae`
@@ -19,7 +19,7 @@ a constant-coefficient model.
 
 Two local, gitignored corpora now exist for exactly this:
 
-- **`Beyblade X STL/`** — real Beyblade X part meshes from Dustin (a community
+- **`X-series STL/`** — real X-series part meshes from Dustin (a community
   collaborator), just added and gitignored this session (see `.gitignore` diff in
   `8bb6fae`'s follow-up). Physical copies of these parts also exist offline (Erah has
   them), so behavior can eventually be spot-checked against a real top, not just a CSV.
@@ -35,7 +35,7 @@ tuning blind against the two Tier-0 references (PagodaCalm, THE FIST) alone.
 
 ## What's blocking a straight run right now (checked this session, not yet fixed)
 
-1. **File format mismatch.** `Beyblade X STL/` contains `.obj` files, not `.stl`.
+1. **File format mismatch.** `X-series STL/` contains `.obj` files, not `.stl`.
    `sim/analyze.py`'s `scan_folder()` (`sim/analyze.py:81-97`) hard-filters to
    `ext != ".stl"` and skips everything else — right now these files are invisible to
    the whole pipeline. `trimesh.load()` (used at `analyze.py:70-78`) generally handles
@@ -70,7 +70,7 @@ tuning blind against the two Tier-0 references (PagodaCalm, THE FIST) alone.
   Several of Dustin's `Bit/` filenames (generic type names already used in Arc's own
   code, e.g. `mu_tip`'s point/flat/rubber categories) look like plausible matches for
   those codes by name. **Verify the code legend explicitly** (there should be an
-  authoritative Beyblade X bit-code reference — don't infer the mapping purely from
+  authoritative X-series bit-code reference — don't infer the mapping purely from
   eyeballing similar-sounding names) before joining any numbers across the two corpora.
 - **`Part Catalog.csv`** has real bit `Mu` values per part — once joined to a specific
   mesh, this is a direct measured target for `mu_tip`, replacing `MU_TIP_MAP`'s current

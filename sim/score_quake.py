@@ -2,7 +2,7 @@
 mechanism against docs/quake-acceptance-criteria.md. Mirrors score.py's
 format: [PASS]/[FAIL] lines, exit 0 iff all 6 criteria pass.
 
-The failure this exists to prevent: the "quake" bit — a real Beyblade-
+The failure this exists to prevent: the "quake" bit — a real battling-top-
 community bit type designed to induce erratic, unpredictable jumping/
 hopping — had zero representation anywhere in the codebase before Phase 3
 of this initiative. Direct playtest feedback (on the prior, non-quake
